@@ -32,7 +32,7 @@ RunPod pods use a custom Docker image (`meltforce/cast2md-afterburner:cuda124`) 
 
 This may reduce speed from ~87x to ~60-70x realtime but ensures stability across different GPU/driver combinations.
 
-**Building**: The `build-afterburner` job in `.forgejo/workflows/ci.yml` builds the image when `deploy/afterburner/Dockerfile` changes on `main`, or on `workflow_dispatch`. It pushes to Docker Hub with `--no-cache`. See `deploy/afterburner/IMAGE.md` for manual build instructions.
+**Building**: `.github/workflows/afterburner.yml` builds the image when `deploy/afterburner/Dockerfile` changes on `main`, or on `workflow_dispatch`. It pushes to Docker Hub with `--no-cache`. See `deploy/afterburner/IMAGE.md` for manual build instructions.
 
 ## GPU Validation
 
@@ -183,7 +183,7 @@ curl -x http://localhost:1055 https://server/api/health
 
 **Solution**: Use HTTP on port 8000 for internal Tailscale traffic. It's still encrypted by Tailscale's WireGuard tunnel.
 
-This limitation is also why `services/pod_setup.py` and `deploy/afterburner/afterburner.py` install cast2md from GitHub rather than Forgejo — see "GitHub references that must stay" in the root `CLAUDE.md`.
+This limitation is also why `services/pod_setup.py` and `deploy/afterburner/afterburner.py` install cast2md from GitHub, whose clone URL is public.
 
 ### 5. MagicDNS Not Available
 

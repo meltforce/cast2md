@@ -24,4 +24,3 @@ src/*.egg-info/
 e2e/
 scripts/
 .github/
-.forgejo/

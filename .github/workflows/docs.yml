@@ -1,0 +1,40 @@
+# Builds docs/ with Zensical (mkdocs.yml) and publishes it to GitHub Pages,
+# https://cast2md.meltforce.org. The domain is a setting of the repo's Pages.
+name: docs
+
+on:
+  push:
+    branches: [main]
+    paths: ["docs/**", "mkdocs.yml", ".github/workflows/docs.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs
+  cancel-in-progress: false
+
+jobs:
+  docs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.2
+      - name: Build
+        run: |
+          uv sync --extra dev --frozen
+          uv run --no-sync zensical build
+      - uses: actions/upload-pages-artifact@v5.0.1
+        with:
+          path: site
+      - id: pages
+        uses: actions/deploy-pages@v5.0.1

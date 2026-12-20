@@ -41,28 +41,10 @@ def test_health_build_defaults_to_dev(client):
     assert client(None).get("/api/health").json()["build"] == "dev"
 
 
-def test_deploy_gate_extraction_matches(client):
-    """The shell extraction in ci.yml's deploy-gate finds the field.
-
-    Mirrors the sed expression in .forgejo/workflows/ci.yml. Kept as a test
-    because a rename on the Python side would otherwise only surface as a
-    failing deploy.
-    """
-    import re
-    import subprocess
-
-    expected = "edge-deadbeef"
-    body = client(expected).get("/api/health").text
-    extracted = subprocess.run(
-        ["sed", "-n", r's/.*"build"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p'],
-        input=body,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
-
-    assert extracted == expected
-    # And the same expression survives a pretty-printed body.
-    assert re.search(r'"build"\s*:\s*"([^"]*)"', body).group(1) == expected
+def test_health_carries_the_sha_as_a_json_string(client):
+    """pipeline-deploy (homelab repo) greps the body for the quoted commit SHA."""
+    sha = "0123456789abcdef0123456789abcdef01234567"
+    assert f'"{sha}"' in client(sha).get("/api/health").text
 
 
 def test_healthz_reports_status_and_build_sha(client, monkeypatch):

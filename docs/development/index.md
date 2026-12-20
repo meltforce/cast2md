@@ -55,14 +55,20 @@ docker compose exec postgres psql -U cast2md cast2md
 ## Testing
 
 ```bash
-# Run all tests
-uv run pytest
+# Run all tests; starts a throwaway Postgres (Docker) and removes it
+scripts/test
 
 # Run specific test file
-uv run pytest tests/test_search.py
+scripts/test tests/test_semantic_search.py
 
 # Run with verbose output
-uv run pytest -v
+scripts/test -v
+
+# Linter, migration rules, package build
+scripts/lint
+
+# Upgrade test and browser tests against the built image
+scripts/e2e
 ```
 
 ## Project Structure

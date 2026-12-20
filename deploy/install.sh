@@ -5,10 +5,7 @@ APP_DIR="/opt/cast2md"
 DATA_DIR="$APP_DIR/data"
 NAS_MOUNT="/mnt/nas/cast2md"
 
-# Forgejo is the canonical source and the default for internal installs.
-# Override for hosts outside the tailnet, which cannot resolve git.coydog-fence.ts.net:
-#   CAST2MD_REPO=https://github.com/meltforce/cast2md.git ./install.sh
-CAST2MD_REPO="${CAST2MD_REPO:-https://git.coydog-fence.ts.net/meltforce.net/cast2md.git}"
+CAST2MD_REPO="${CAST2MD_REPO:-https://github.com/meltforce/cast2md.git}"
 
 # PostgreSQL connection for the generated .env. The application has no SQLite
 # path any more -- db/config.py parses this URL into connection parameters.
