@@ -51,7 +51,8 @@ nodes or RunPod.
 ## Git
 
 GitHub `meltforce/cast2md` is canonical. Work on a `claude/*` branch, open a
-PR from the template and enable auto-merge (squash) when opening it; it merges
+PR from the template, ready for review and not as a draft (GitHub does not
+auto-merge a draft), and enable auto-merge (squash) when opening it; it merges
 once `test`, `lint`, `e2e` and `review` are green, and a merge deploys to
 production without a further step. A deploy restarts the server and returns
 running jobs to the queue. No push to `main`. Stage paths explicitly, never
