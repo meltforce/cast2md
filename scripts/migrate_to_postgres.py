@@ -21,7 +21,6 @@ import logging
 import sqlite3
 import struct
 import sys
-from datetime import datetime
 from pathlib import Path
 
 # Add src to path for imports
@@ -88,11 +87,30 @@ def migrate_episodes(sqlite_conn: sqlite3.Connection, pg_conn) -> int:
 
     # All possible columns in the PostgreSQL schema
     all_columns = [
-        "id", "feed_id", "guid", "title", "description", "audio_url", "duration_seconds",
-        "published_at", "status", "audio_path", "transcript_path", "transcript_url",
-        "transcript_model", "transcript_source", "transcript_type",
-        "pocketcasts_transcript_url", "transcript_checked_at", "next_transcript_retry_at",
-        "transcript_failure_reason", "link", "author", "error_message", "created_at", "updated_at"
+        "id",
+        "feed_id",
+        "guid",
+        "title",
+        "description",
+        "audio_url",
+        "duration_seconds",
+        "published_at",
+        "status",
+        "audio_path",
+        "transcript_path",
+        "transcript_url",
+        "transcript_model",
+        "transcript_source",
+        "transcript_type",
+        "pocketcasts_transcript_url",
+        "transcript_checked_at",
+        "next_transcript_retry_at",
+        "transcript_failure_reason",
+        "link",
+        "author",
+        "error_message",
+        "created_at",
+        "updated_at",
     ]
 
     # Only use columns that exist in SQLite
@@ -187,7 +205,9 @@ def migrate_whisper_models(sqlite_conn: sqlite3.Connection, pg_conn) -> int:
     logger.info("Migrating whisper models...")
 
     try:
-        cursor = sqlite_conn.execute("SELECT id, backend, hf_repo, description, size_mb, is_enabled, created_at FROM whisper_models")
+        cursor = sqlite_conn.execute(
+            "SELECT id, backend, hf_repo, description, size_mb, is_enabled, created_at FROM whisper_models"
+        )
         rows = cursor.fetchall()
     except sqlite3.OperationalError:
         logger.info("No whisper_models table found, skipping")
@@ -319,8 +339,6 @@ def migrate_embeddings(sqlite_conn: sqlite3.Connection, pg_conn) -> int:
         logger.info("No segment_vec table found, skipping")
         return 0
 
-    import numpy as np
-
     pg_cursor = pg_conn.cursor()
     count = 0
 
@@ -375,7 +393,9 @@ def verify_migration(sqlite_conn: sqlite3.Connection, pg_conn) -> bool:
             pg_count = 0
 
         if sqlite_count != pg_count:
-            logger.warning(f"Count mismatch for {sqlite_table}: SQLite={sqlite_count}, PostgreSQL={pg_count}")
+            logger.warning(
+                f"Count mismatch for {sqlite_table}: SQLite={sqlite_count}, PostgreSQL={pg_count}"
+            )
             all_good = False
         else:
             logger.info(f"  {sqlite_table}: {sqlite_count} records - OK")
@@ -417,7 +437,9 @@ def main():
         sys.exit(1)
 
     logger.info(f"Migrating from SQLite: {sqlite_path}")
-    logger.info(f"Migrating to PostgreSQL: {args.postgres_url.split('@')[1] if '@' in args.postgres_url else args.postgres_url}")
+    logger.info(
+        f"Migrating to PostgreSQL: {args.postgres_url.split('@')[1] if '@' in args.postgres_url else args.postgres_url}"
+    )
 
     # Connect to databases
     sqlite_conn = sqlite3.connect(str(sqlite_path))
