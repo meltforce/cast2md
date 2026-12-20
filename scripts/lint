@@ -25,6 +25,7 @@ step "migrations"
 step "script tests"
 scripts/resolve-sha_test.sh
 scripts/renovate-only_test.sh
+scripts/setup_test.sh
 
 step "package build"
 out=$(mktemp -d)
