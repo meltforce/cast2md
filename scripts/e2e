@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+# End-to-end checks against a running cast2md with the preview fixtures.
+#
+# With E2E_BASE_URL set, the HTTP checks and the Playwright tests in e2e/ run
+# against that instance.
+#
+# Otherwise the script takes cast2md-local:<BUILD_SHA>, building it from the
+# working tree unless E2E_PREBUILT=1, and runs the upgrade test with
+# compose.e2e.yaml:
+#
+#   1. the image of the base (E2E_BASE_REF, default origin/main) on an empty
+#      database;
+#   2. the new image on that database: /api/health reports BUILD_SHA inside the
+#      container and on the published port, the HTTP checks and the Playwright
+#      tests pass;
+#   3. the base image again on the migrated schema, because a rollback resets
+#      only the image.
+#
+# E2E_UPGRADE=0 skips steps 1 and 3.
+#
+# E2E_NATIVE=1 is for a machine that cannot build the image (a cloud session:
+# docker build fails on the egress proxy's certificate). It runs the app from
+# .venv against compose.test.yaml. There is no upgrade test; CI runs it.
+#
+#   BUILD_SHA=<sha> scripts/e2e     (default: git rev-parse HEAD)
+set -euo pipefail
+# shellcheck source=scripts/lib/common.sh
+source "$(dirname "$0")/lib/common.sh"
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+# expect_json <url> <jq filter> <description>: the filter must yield true.
+expect_json() {
+  local body
+  body=$(curl -fsS --max-time 10 "$1") || fail "GET $1"
+  jq -e "$2" >/dev/null <<<"$body" || fail "$3 (GET $1: $(head -c 400 <<<"$body"))"
+  echo "ok   $3"
+}
+
+http_checks() {
+  local base=${1%/} feed episode
+  expect_json "$base/api/health" '.status == "healthy"' "/api/health reports database and storage"
+  expect_json "$base/api/feeds" '.feeds | length == 2' "/api/feeds lists the fixture feeds"
+  feed=$(curl -fsS "$base/api/feeds" | jq -r '.feeds[] | select(.title == "Fixture Engineering") | .id')
+  expect_json "$base/api/feeds/$feed/episodes" '.episodes | length == 4' "a feed lists its episodes"
+  episode=$(curl -fsS "$base/api/feeds/$feed/episodes" | jq -r '.episodes[] | select(.title == "Consensus Without Tears") | .id')
+  expect_json "$base/api/episodes/$episode/transcript?format=json" '.segments | length >= 1' \
+    "a transcript exports its segments"
+  expect_json "$base/api/search/transcripts?q=consensus" '.total >= 1' "transcript search finds a fixture"
+  expect_json "$base/api/search/semantic?q=consensus&mode=keyword" '.total >= 1' "hybrid search answers in keyword mode"
+  [[ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$base/api/episodes/2147483000")" == 404 ]] ||
+    fail "an unknown episode is not answered with 404"
+  echo "ok   an unknown episode is a 404"
+}
+
+# browser_tests <base url>: on failure the traces are in e2e/test-results.
+browser_tests() {
+  step "browser tests (e2e/)"
+  ensure_playwright
+  E2E_BASE_URL="${1%/}" playwright test
+}
+
+if [[ -n "${E2E_BASE_URL:-}" ]]; then
+  http_checks "$E2E_BASE_URL"
+  browser_tests "$E2E_BASE_URL"
+  echo
+  echo "e2e ok: ${E2E_BASE_URL}"
+  exit 0
+fi
+
+export BUILD_SHA="${BUILD_SHA:-$(git rev-parse HEAD)}"
+
+if [[ "${E2E_NATIVE:-0}" == 1 ]]; then
+  tmp=$(mktemp -d)
+  db=(docker compose --progress quiet -f compose.test.yaml -p "cast2md-e2e-native-$$")
+  app_pid=""
+  # shellcheck disable=SC2329 # invoked by the EXIT trap
+  native_cleanup() {
+    local status=$?
+    if [[ -n "$app_pid" ]]; then
+      kill "$app_pid" 2>/dev/null || true
+      wait "$app_pid" 2>/dev/null || true
+    fi
+    [[ $status -eq 0 || ! -f "$tmp/app.log" ]] || tail -n 80 "$tmp/app.log" >&2
+    "${db[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
+    rm -rf -- "$tmp"
+    exit "$status"
+  }
+  trap native_cleanup EXIT
+
+  step "starting the database (compose.test.yaml)"
+  "${db[@]}" up -d --quiet-pull
+  wait_db "${db[@]}"
+  ensure_venv
+  port=$(.venv/bin/python -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+  base_url="http://127.0.0.1:${port}"
+
+  step "starting cast2md on ${base_url}"
+  DATABASE_URL="postgresql://cast2md:cast2md@$("${db[@]}" port db 5432)/cast2md" \
+    STORAGE_PATH="$tmp/podcasts" TEMP_DOWNLOAD_PATH="$tmp/temp" SEED_FIXTURES=true \
+    RUNPOD_ENABLED=false CAST2MD_BUILD_VERSION="$BUILD_SHA" BUILD_SHA="$BUILD_SHA" \
+    .venv/bin/python -m cast2md serve --host 127.0.0.1 --port "$port" >"$tmp/app.log" 2>&1 &
+  app_pid=$!
+  for _ in $(seq 1 60); do
+    curl -fsS --max-time 2 "$base_url/api/health" >/dev/null 2>&1 && break
+    kill -0 "$app_pid" 2>/dev/null || fail "cast2md exited during startup"
+    sleep 1
+  done
+  expect_json "$base_url/api/health" ".build == \"$BUILD_SHA\"" "/api/health reports ${BUILD_SHA:0:12}"
+  http_checks "$base_url"
+  browser_tests "$base_url"
+  echo
+  echo "e2e ok (native): ${BUILD_SHA}"
+  exit 0
+fi
+
+base_ref="${E2E_BASE_REF:-origin/main}"
+upgrade="${E2E_UPGRADE:-1}"
+compose=(docker compose --progress quiet -f compose.e2e.yaml -p "cast2md-e2e-$$")
+
+cleanup() {
+  local status=$?
+  if [[ $status -ne 0 ]]; then
+    E2E_IMAGE=none "${compose[@]}" logs --no-color --tail 80 app >&2 || true
+  fi
+  E2E_IMAGE=none "${compose[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
+  exit "$status"
+}
+trap cleanup EXIT
+
+# start <image> <sha>: (re)create the app container from <image> and wait up
+# to 120 s for the check pipeline-deploy makes: wget inside the container reads
+# <sha> as a JSON string from /api/health.
+start() {
+  local image=$1 sha=$2 body=""
+  export E2E_IMAGE=$image
+  "${compose[@]}" up -d --force-recreate app >/dev/null
+  for _ in $(seq 1 120); do
+    body=$("${compose[@]}" exec -T app wget -qO- -T 5 http://127.0.0.1:8000/api/health 2>/dev/null || true)
+    [[ "$body" == *"\"$sha\""* ]] && break
+    sleep 1
+  done
+  [[ "$body" == *"\"$sha\""* ]] || fail "$image: /api/health reported '${body}', expected ${sha}"
+  echo "ok   $image reports ${sha:0:12} on /api/health inside the container"
+  base_url="http://$("${compose[@]}" port app 8000)"
+}
+
+if [[ "${E2E_PREBUILT:-0}" != 1 ]]; then
+  step "building cast2md-local:${BUILD_SHA}"
+  docker build -q --build-arg "VERSION=${BUILD_SHA}" --build-arg "BUILD_SHA=${BUILD_SHA}" \
+    -t "cast2md-local:${BUILD_SHA}" . >/dev/null
+fi
+
+if [[ "$upgrade" == 1 ]]; then
+  base_sha=$(git rev-parse "${base_ref}^{commit}")
+  if ! docker image inspect "cast2md-local:base-${base_sha}" >/dev/null 2>&1; then
+    step "building base image ${base_ref} (${base_sha:0:12})"
+    git archive --format=tar "$base_sha" |
+      docker build -q --build-arg "VERSION=${base_sha}" --build-arg "BUILD_SHA=${base_sha}" \
+        -t "cast2md-local:base-${base_sha}" - >/dev/null
+  fi
+  step "1. base image on an empty database"
+  start "cast2md-local:base-${base_sha}" "$base_sha"
+fi
+
+step "2. new image"
+start "cast2md-local:${BUILD_SHA}" "$BUILD_SHA"
+http_checks "$base_url"
+browser_tests "$base_url"
+
+if [[ "$upgrade" == 1 ]]; then
+  step "3. base image on the migrated schema"
+  start "cast2md-local:base-${base_sha}" "$base_sha"
+  expect_json "$base_url/api/feeds" '.feeds | length == 2' "the base image lists the feeds"
+fi
+
+echo
+if [[ "$upgrade" == 1 ]]; then
+  echo "e2e ok: ${BUILD_SHA}, upgrade from and rollback to ${base_ref}"
+else
+  echo "e2e ok: ${BUILD_SHA}"
+fi

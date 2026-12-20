@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# The pytest suite against Postgres + pgvector.
+#
+# The database comes from TEST_DATABASE_URL; its content tables are emptied.
+# When it is unset, the script starts compose.test.yaml and removes it
+# afterwards; with CI=true an unset variable fails the run instead.
+#
+#   scripts/test [pytest arguments]     (default: the whole suite)
+set -euo pipefail
+# shellcheck source=scripts/lib/common.sh
+source "$(dirname "$0")/lib/common.sh"
+
+if [[ -z "${TEST_DATABASE_URL:-}" ]]; then
+  if is_ci; then
+    echo "scripts/test: TEST_DATABASE_URL is not set; CI must provide the test database" >&2
+    exit 1
+  fi
+  if ! docker info >/dev/null 2>&1; then
+    echo "scripts/test: TEST_DATABASE_URL is not set and Docker is not reachable." >&2
+    echo "Start Docker or point TEST_DATABASE_URL at Postgres with pgvector." >&2
+    exit 1
+  fi
+  compose=(docker compose --progress quiet -f compose.test.yaml -p "cast2md-test-$$")
+  trap '"${compose[@]}" down -v --remove-orphans >/dev/null 2>&1 || true' EXIT
+  step "starting test database (compose.test.yaml)"
+  "${compose[@]}" up -d --quiet-pull
+  wait_db "${compose[@]}"
+  addr=$("${compose[@]}" port db 5432)
+  export TEST_DATABASE_URL="postgresql://cast2md:cast2md@${addr}/cast2md"
+fi
+
+ensure_venv
+
+step "pytest"
+uv run --frozen --no-sync pytest -q -rs "$@"
+
+echo
+echo "test ok"

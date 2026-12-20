@@ -68,8 +68,7 @@ jobs:
     timeout-minutes: 60
     runs-on: docker
     # 68 of the 117 tests take a real database: their fixtures open a
-    # connection at setup and fail with "DATABASE_URL environment variable is
-    # required" without one. pgvector rather than plain postgres because the
+    # connection at setup and fail without TEST_DATABASE_URL. pgvector rather than plain postgres because the
     # search schema declares vector(384) columns.
     services:
       postgres:
@@ -84,7 +83,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
-      DATABASE_URL: postgresql://cast2md:ci@postgres:5432/cast2md
+      TEST_DATABASE_URL: postgresql://cast2md:ci@postgres:5432/cast2md
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -96,8 +95,8 @@ jobs:
         run: uv sync --extra dev --frozen
       - name: Lint
         run: |
-          uv run ruff check src tests
-          uv run ruff format --check src tests
+          uv run ruff check src tests scripts
+          uv run ruff format --check src tests scripts
       - name: Test
         run: uv run pytest -q
 

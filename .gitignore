@@ -15,6 +15,7 @@ downloads/
 eggs/
 .eggs/
 lib/
+!scripts/lib/
 lib64/
 parts/
 sdist/
@@ -98,6 +99,11 @@ compose.yaml
 .claude/settings.local.json
 CLAUDE.local.md
 .mcp.json
+
+# Browser tests
+e2e/node_modules/
+e2e/test-results/
+e2e/playwright-report/
 
 # Test client
 test_client/

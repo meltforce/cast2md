@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# ruff, the migration rules, the tests of the shell scripts and the package
+# build.
+#
+# LINT_BASE_REF is the ref new migrations are compared with (default
+# origin/main).
+#
+#   scripts/lint
+set -euo pipefail
+# shellcheck source=scripts/lib/common.sh
+source "$(dirname "$0")/lib/common.sh"
+
+ensure_venv
+run=(uv run --frozen --no-sync)
+
+step "ruff check"
+"${run[@]}" ruff check src tests scripts
+
+step "ruff format"
+"${run[@]}" ruff format --check src tests scripts
+
+step "migrations"
+"${run[@]}" python scripts/check_migrations.py "${LINT_BASE_REF:-origin/main}"
+
+step "script tests"
+scripts/resolve-sha_test.sh
+scripts/renovate-only_test.sh
+
+step "package build"
+out=$(mktemp -d)
+trap 'rm -rf -- "$out"' EXIT
+uv build --quiet --out-dir "$out"
+
+echo
+echo "lint ok"

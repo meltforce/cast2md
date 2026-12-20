@@ -21,3 +21,7 @@ mkdocs.yml
 *.egg-info/
 **/*.egg-info/
 src/*.egg-info/
+e2e/
+scripts/
+.github/
+.forgejo/

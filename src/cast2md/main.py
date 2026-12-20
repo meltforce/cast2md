@@ -161,16 +161,25 @@ async def lifespan(app: FastAPI):
     # Reset any orphaned jobs from previous run
     reset_orphaned_jobs()
 
-    # Queue embedding jobs for episodes missing embeddings
-    queue_missing_embeddings()
-
-    # Start scheduler
-    start_scheduler(interval_minutes=60)
-
-    # Start workers
     worker_manager = get_worker_manager()
-    worker_manager.start()
-    logger.info("Workers started")
+    if settings.seed_fixtures:
+        # The fixture feeds cannot be polled, and their jobs would only fail.
+        from cast2md.db.connection import get_db
+        from cast2md.fixtures import seed_fixtures
+
+        with get_db() as conn:
+            seed_fixtures(conn)
+        logger.info("SEED_FIXTURES is set: workers and scheduler stay off")
+    else:
+        # Queue embedding jobs for episodes missing embeddings
+        queue_missing_embeddings()
+
+        # Start scheduler
+        start_scheduler(interval_minutes=60)
+
+        # Start workers
+        worker_manager.start()
+        logger.info("Workers started")
 
     # Start MCP session manager (must be running for Streamable HTTP to work)
     async with _mcp_server.session_manager.run():

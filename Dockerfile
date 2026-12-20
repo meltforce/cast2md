@@ -66,8 +66,9 @@ WORKDIR /app
 COPY --from=mwader/static-ffmpeg:7.1 /ffmpeg /usr/local/bin/
 COPY --from=mwader/static-ffmpeg:7.1 /ffprobe /usr/local/bin/
 
-# Install runtime dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends curl \
+# curl is used by the compose healthchecks, wget by pipeline-deploy (homelab
+# repo), which reads /api/health inside the container after a deploy.
+RUN apt-get update && apt-get install -y --no-install-recommends curl wget \
     && rm -rf /var/lib/apt/lists/*
 
 # Create non-root user

@@ -59,6 +59,10 @@ class Settings(BaseSettings):
         14  # How long to retry external transcript downloads before giving up
     )
 
+    # Preview and e2e only: fill an empty database with the fixtures in
+    # cast2md.fixtures and run neither workers nor scheduler.
+    seed_fixtures: bool = False
+
     # HTTP client settings
     user_agent: str = f"cast2md/{__version__} (Podcast Transcription Service)"
 

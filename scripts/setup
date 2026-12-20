@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Toolchain and dependencies for a session: uv, the locked Python environment
+# (.python-version, uv.lock), Playwright's Chromium, and jq. Runs from the
+# SessionStart hook in .claude/settings.json; quiet when everything is in place.
+#
+# On Linux as root it installs what is missing. Elsewhere it changes only
+# .venv and node_modules and names the missing tool.
+#
+# In a cloud session Docker is installed but its daemon is not running; as
+# root, the script starts it, so scripts/test can start compose.test.yaml.
+set -euo pipefail
+# shellcheck source=scripts/lib/common.sh
+source "$(dirname "$0")/lib/common.sh"
+
+linux_root=false
+[[ "$(uname -s)" == Linux && "$(id -u)" == 0 ]] && linux_root=true
+say() { echo "setup: $*" >&2; }
+
+if ! command -v uv >/dev/null 2>&1; then
+  if $linux_root; then
+    say "installing uv"
+    # pip may belong to another interpreter than python3, so uv gets a venv.
+    python3 -m venv /opt/uv
+    /opt/uv/bin/pip install --quiet uv
+    ln -sf /opt/uv/bin/uv /usr/local/bin/uv
+  else
+    say "uv is not installed (https://docs.astral.sh/uv/)"
+    exit 1
+  fi
+fi
+
+ensure_venv >&2
+
+if ! command -v jq >/dev/null 2>&1; then
+  if $linux_root; then
+    say "installing jq"
+    { apt-get update -qq && apt-get install -y -qq jq; } >/dev/null
+  else
+    say "jq is not installed; the hooks need it"
+  fi
+fi
+
+if ! command -v npm >/dev/null 2>&1; then
+  say "npm is not installed; scripts/e2e cannot run its browser tests"
+elif ! ensure_playwright >/tmp/cast2md-playwright.log 2>&1; then
+  say "Playwright browser install failed (log: /tmp/cast2md-playwright.log)"
+fi
+
+if $linux_root && command -v dockerd >/dev/null 2>&1 && ! docker info >/dev/null 2>&1; then
+  say "starting dockerd (log: /tmp/dockerd.log)"
+  nohup dockerd >/tmp/dockerd.log 2>&1 &
+  for _ in $(seq 1 30); do
+    docker info >/dev/null 2>&1 && break
+    sleep 1
+  done
+fi

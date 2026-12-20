@@ -1,8 +1,17 @@
-"""Pytest fixtures for cast2md tests."""
+"""Pytest fixtures for cast2md tests.
 
+The fixtures empty every content table, so the suite runs against
+TEST_DATABASE_URL only. DATABASE_URL is overwritten before cast2md is imported:
+the environment outranks the `.env` in the working directory, and an empty
+value keeps the development database named there out of reach.
+"""
+
+import os
 from datetime import datetime
 
 import pytest
+
+os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL", "")
 
 from cast2md.db.connection import _return_pg_connection, get_connection, init_db
 from cast2md.db.models import JobType
@@ -21,6 +30,9 @@ def db_conn():
     Cleans up test data before each test to ensure isolation.
     Uses DELETE with cascading to clean dependent tables.
     """
+    if not os.environ["DATABASE_URL"]:
+        pytest.fail("TEST_DATABASE_URL is not set; run the suite through scripts/test")
+
     # Ensure schema exists (idempotent)
     init_db()
 
@@ -40,6 +52,23 @@ def db_conn():
     yield conn
 
     _return_pg_connection(conn)
+
+
+@pytest.fixture(scope="session")
+def embedding_model():
+    """The real embedding model, downloaded from Hugging Face on first use.
+
+    Skips where it cannot be loaded (a session without egress to Hugging Face);
+    with CI=true a missing model fails the run.
+    """
+    from cast2md.search.embeddings import _get_model
+
+    try:
+        return _get_model()
+    except Exception as e:
+        if os.environ.get("CI") == "true":
+            raise
+        pytest.skip(f"embedding model not available: {e}")
 
 
 @pytest.fixture

@@ -253,6 +253,7 @@ class TestHybridSearchModes:
 
 
 @pytest.mark.skipif(not is_embeddings_available(), reason="sentence-transformers not installed")
+@pytest.mark.usefixtures("embedding_model")
 class TestEmbeddingGeneration:
     """Tests for actual embedding generation (requires sentence-transformers)."""
 
