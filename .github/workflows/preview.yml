@@ -96,8 +96,9 @@ jobs:
                   -o ConnectTimeout=30 "deploy@$TARGET" "$APP $GITHUB_SHA" 2>&1 \
             | tee deploy.log
 
+      # A cancelled run was replaced by a newer push, which reports itself.
       - name: Report
-        if: always()
+        if: ${{ !cancelled() }}
         env:
           RESULT: ${{ job.status }}
         run: |
