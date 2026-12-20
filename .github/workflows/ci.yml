@@ -1,0 +1,86 @@
+# Required checks test, lint, e2e. They run on the PR head commit, so the
+# result describes exactly what the session pushed. Each job calls one entry
+# script; the setup actions only provide the toolchain.
+name: ci
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg16
+        env:
+          POSTGRES_USER: cast2md
+          POSTGRES_PASSWORD: cast2md
+          POSTGRES_DB: cast2md
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U cast2md -d cast2md"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 30
+    env:
+      TEST_DATABASE_URL: postgresql://cast2md:cast2md@localhost:5432/cast2md
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: astral-sh/setup-uv@v10.4.2
+      # The embedding tests load the model (470 MB) from Hugging Face.
+      - uses: actions/cache@v6.1.0
+        with:
+          path: ~/.cache/huggingface
+          key: huggingface-${{ hashFiles('src/cast2md/search/embeddings.py') }}
+      - run: scripts/test
+
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: scripts/lint
+        env:
+          LINT_BASE_REF: origin/${{ github.base_ref }}
+
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+      - run: scripts/e2e
+        env:
+          BUILD_SHA: ${{ github.event.pull_request.head.sha }}
+          E2E_BASE_REF: origin/${{ github.base_ref }}
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-${{ github.event.pull_request.head.sha }}
+          path: |
+            e2e/test-results/
+            e2e/playwright-report/
+          if-no-files-found: ignore
+          retention-days: 14

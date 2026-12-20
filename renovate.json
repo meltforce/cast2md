@@ -1,8 +1,8 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "Headless Renovate (no PR workflow; preset: homelab/default.json). It watches the Python dependencies in pyproject.toml and uv.lock, the Dockerfile's base images and the workflow's actions. deploy/afterburner/ is excluded: its CUDA base image is pinned for RunPod's drivers, and a change to that Dockerfile starts the CUDA build.",
+  "description": "Renovate on GitHub (Mend app) with the shared preset; below only what cast2md adds to it. deploy/afterburner/ is excluded: its CUDA base image is pinned for the drivers on RunPod, and a change to that Dockerfile starts a two-hour image build.",
   "extends": [
-    "local>meltforce.net/homelab"
+    "github>meltforce/renovate-config"
   ],
   "lockFileMaintenance": {
     "description": "Transitive dependencies are not pinned in pyproject.toml and move only through uv.lock: one commit a week that relocks it.",
@@ -16,7 +16,7 @@
   ],
   "packageRules": [
     {
-      "description": "A release is three days old before it is taken, so a broken release is usually withdrawn or fixed before it reaches main. Every bump lands on main and deploys through build-push-deploy; the undo is a revert of the commit.",
+      "description": "A release is three days old before it is taken, so a broken release is usually withdrawn or fixed before it merges.",
       "matchUpdateTypes": [
         "minor",
         "patch",
@@ -47,6 +47,24 @@
         "python"
       ],
       "enabled": false
+    },
+    {
+      "description": "pgvector is pinned in compose.test.yaml, compose.e2e.yaml and the test services of ci.yml and deploy.yml; production pins it in the homelab repo.",
+      "matchDepNames": [
+        "pgvector/pgvector"
+      ],
+      "groupName": "pgvector"
+    },
+    {
+      "description": "The interpreter of the image (Dockerfile) and of the checks (.python-version) is one version.",
+      "matchDepNames": [
+        "python"
+      ],
+      "matchManagers": [
+        "dockerfile",
+        "pyenv"
+      ],
+      "groupName": "python interpreter"
     }
   ]
 }

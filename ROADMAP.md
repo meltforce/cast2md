@@ -5,7 +5,6 @@ full notes as of 2026-11-13 are frozen in `archive/ROADMAP-2026-11-13.md`.
 
 ## CI and verification
 
-- Give vimmary the same deploy-freshness heartbeat
 - The afterburner image no longer builds
 
 ## Code structure
