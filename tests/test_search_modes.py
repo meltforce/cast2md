@@ -202,8 +202,11 @@ def test_the_page_tells_a_failure_from_no_match(client, make_episode, broken_vec
     assert "these are keyword results" in hybrid
 
 
-def test_the_mcp_tool_reports_the_failure(db_conn, broken_vectors):
+def test_the_mcp_tool_reports_the_failure(make_episode, broken_vectors):
     from cast2md.mcp import tools
+
+    # Without a row a sequential scan never compares the vectors, and does not fail
+    make_episode("Muscle", [(0, "muscle", vector(1, 0))])
 
     answer = tools.semantic_search("muscle", mode="semantic")
 
