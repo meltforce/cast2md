@@ -767,7 +767,7 @@ class EpisodeRepository:
         self,
         query: str,
         feed_id: int | None = None,
-        limit: int = 25,
+        limit: int | None = 25,
         offset: int = 0,
     ) -> tuple[list[int], int]:
         """Search episodes using full-text search with flexible OR matching.
@@ -778,7 +778,7 @@ class EpisodeRepository:
         Args:
             query: Search query. Supports quoted phrases for exact matching.
             feed_id: Optional feed ID to filter results.
-            limit: Maximum results per page.
+            limit: Maximum results per page, None for all.
             offset: Pagination offset.
 
         Returns:
@@ -813,7 +813,7 @@ class EpisodeRepository:
                 WHERE (title_search @@ to_tsquery('english', %s)
                        OR description_search @@ to_tsquery('english', %s))
                   AND feed_id = %s
-                ORDER BY rank DESC
+                ORDER BY rank DESC, episode_id DESC
                 LIMIT %s OFFSET %s
                 """,
                 (tsquery_str, tsquery_str, tsquery_str, tsquery_str, feed_id, limit, offset),
@@ -839,7 +839,7 @@ class EpisodeRepository:
                 FROM episode_search
                 WHERE title_search @@ to_tsquery('english', %s)
                    OR description_search @@ to_tsquery('english', %s)
-                ORDER BY rank DESC
+                ORDER BY rank DESC, episode_id DESC
                 LIMIT %s OFFSET %s
                 """,
                 (tsquery_str, tsquery_str, tsquery_str, tsquery_str, limit, offset),

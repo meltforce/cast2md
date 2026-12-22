@@ -35,7 +35,7 @@
             </div>
             <input type="hidden" name="per_page" value="{{ per_page }}">
         </form>
-        {% if actual_mode != mode %}<p class="muted">{{ mode|capitalize }} search is not available; these are {{ actual_mode }} results.</p>{% endif %}
+        {% if actual_mode not in (mode, 'none') %}<p class="muted">{{ mode|capitalize }} search is not available; these are {{ actual_mode }} results.</p>{% endif %}
 
         {% for item in search_items %}
         {% set ep = item.episode %}
@@ -57,7 +57,14 @@
         </section>
         {% endfor %}
 
-        {% if query and not search_items %}
+        {% if actual_mode == 'none' %}
+        <section class="blank">
+            <div class="label">Not available</div>
+            <h3>Semantic search does not work at the moment.</h3>
+            <p class="lede">The embedding model could not be used; the server log has the reason. Keyword search works without it.</p>
+            <div class="actions"><a class="btn" href="/search?q={{ query|urlencode }}&amp;mode=keyword{{ '&feed_id=' ~ feed_id if feed_id else '' }}">Keyword search</a></div>
+        </section>
+        {% elif query and not search_items %}
         <section class="blank">
             <div class="label">No match</div>
             <h3>Nothing found for “{{ query }}”.</h3>

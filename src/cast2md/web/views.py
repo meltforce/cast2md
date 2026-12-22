@@ -1012,7 +1012,11 @@ def transcript_search_page(
     - keyword: Traditional FTS5 full-text search
     - semantic: Vector similarity search for conceptual matching
     """
-    from cast2md.search.repository import TranscriptSearchRepository
+    from cast2md.search.repository import (
+        HybridSearchResponse,
+        SemanticSearchUnavailableError,
+        TranscriptSearchRepository,
+    )
 
     # Validate mode
     valid_modes = ("hybrid", "keyword", "semantic")
@@ -1058,13 +1062,17 @@ def transcript_search_page(
         # Perform hybrid search if query provided
         if q:
             offset = (page - 1) * per_page
-            response = search_repo.hybrid_search(
-                query=q,
-                feed_id=feed_id_int,
-                limit=per_page,
-                offset=offset,
-                mode=mode,  # type: ignore[arg-type]
-            )
+            try:
+                response = search_repo.hybrid_search(
+                    query=q,
+                    feed_id=feed_id_int,
+                    limit=per_page,
+                    offset=offset,
+                    mode=mode,  # type: ignore[arg-type]
+                )
+            except SemanticSearchUnavailableError as e:
+                logger.warning(f"Semantic search is unavailable: {e}")
+                response = HybridSearchResponse(query=q, total=0, mode="none", results=[])
             results = response.results
             total = response.total
             actual_mode = response.mode

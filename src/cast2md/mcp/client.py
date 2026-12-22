@@ -52,6 +52,18 @@ def search_transcripts(query: str, feed_id: int | None = None, limit: int = 20) 
         }
 
 
+def semantic_search_unavailable(query: str, reason: str) -> dict:
+    """Answer of the semantic_search tool when there are no vectors to compare.
+
+    An empty result would read as "nothing matches".
+    """
+    return {
+        "query": query,
+        "error": f"Semantic search is unavailable: {reason}",
+        "hint": 'Use mode="keyword"',
+    }
+
+
 def semantic_search(
     query: str, feed_id: int | None = None, limit: int = 20, mode: str = "hybrid"
 ) -> dict:
@@ -61,6 +73,8 @@ def semantic_search(
         if feed_id:
             params["feed_id"] = feed_id
         resp = client.get("/api/search/semantic", params=params)
+        if resp.status_code == 503 and mode == "semantic":
+            return semantic_search_unavailable(query, "see the log of the server")
         resp.raise_for_status()
         data = resp.json()
         return {

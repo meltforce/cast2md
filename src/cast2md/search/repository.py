@@ -2,10 +2,13 @@
 
 import logging
 import re
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
+
+import psycopg2
 
 from cast2md.db.sql import execute
 from cast2md.db.tsquery import build_flexible_tsquery
@@ -69,12 +72,30 @@ class HybridSearchResult:
 
 @dataclass
 class HybridSearchResponse:
-    """Response from hybrid search."""
+    """Response from hybrid search.
+
+    `total` is the number of results that paging can reach: every match in
+    keyword mode, otherwise the merged candidates (see CANDIDATES).
+    """
 
     query: str
     total: int
-    mode: str  # "hybrid", "semantic", or "keyword"
+    # The search that was done: "keyword" for a hybrid search without vectors
+    mode: str
     results: list[HybridSearchResult]
+
+
+class SemanticSearchUnavailableError(Exception):
+    """The query could not be compared with the embeddings."""
+
+
+# How many matches of each source a hybrid or semantic search ranks. The number
+# is the same for every page: a source contributes by rank, so a window that
+# grew with the page would move results between pages.
+CANDIDATES = 200
+
+# Constant of Reciprocal Rank Fusion, the standard value from literature
+RRF_K = 60
 
 
 class TranscriptSearchRepository:
@@ -593,6 +614,8 @@ class TranscriptSearchRepository:
         query_embedding = np.array(query_embedding, dtype=np.float32)
 
         cursor = self.conn.cursor()
+        # The HNSW index returns at most ef_search rows, 40 by default
+        cursor.execute("SELECT set_config('hnsw.ef_search', %s, true)", (str(limit),))
 
         if feed_id is not None:
             cursor.execute(
@@ -661,8 +684,8 @@ class TranscriptSearchRepository:
     ) -> HybridSearchResponse:
         """Perform hybrid search combining keyword and semantic search.
 
-        Uses Reciprocal Rank Fusion (RRF) to combine results from
-        keyword search and vector similarity search.
+        Uses Reciprocal Rank Fusion (RRF) to combine episode titles and notes,
+        keyword matches in transcripts and vector similarity.
 
         Args:
             query: Search query.
@@ -673,232 +696,241 @@ class TranscriptSearchRepository:
             include_episodes: Include episode title/description matches.
 
         Returns:
-            HybridSearchResponse with combined results.
+            HybridSearchResponse with combined results. Without vectors a
+            hybrid search returns the keyword matches and says so in `mode`.
+
+        Raises:
+            SemanticSearchUnavailableError: In semantic mode, if the model or
+                pgvector is missing or fails.
         """
-        import time
-
-        from cast2md.db.connection import is_pgvector_available
-        from cast2md.db.repository import EpisodeRepository
-        from cast2md.search.embeddings import generate_embedding, is_embeddings_available
-
         safe_query = query.strip()
         if not safe_query:
             return HybridSearchResponse(query=query, total=0, mode=mode, results=[])
 
-        t_start = time.perf_counter()
+        started = time.perf_counter()
 
-        # RRF constant (standard value from literature)
-        rrf_k = 60
-
-        # Dictionary to collect results: key = (result_type, episode_id, segment_start, segment_end)
-        results_map: dict[tuple, dict] = {}
-
-        # Episode title/description search
-        if include_episodes and mode in ("hybrid", "keyword"):
+        vector_rows = []
+        if mode != "keyword":
             try:
-                episode_repo = EpisodeRepository(self.conn)
-                episode_ids, ep_total = episode_repo.search_episodes_fts(
-                    query=safe_query,
-                    feed_id=feed_id,
-                    limit=limit,
-                    offset=0,
+                vector_rows = self._semantic_candidates(safe_query, feed_id)
+            except SemanticSearchUnavailableError as e:
+                if mode == "semantic":
+                    raise
+                logger.warning(f"Hybrid search without vectors: {e}")
+                mode = "keyword"
+
+        # key -> score; a key is ("episode", id) or ("transcript", id, start, end)
+        scores: dict[tuple, float] = {}
+        segment_ids: dict[tuple, int] = {}
+        total = 0
+
+        if mode != "semantic":
+            if include_episodes:
+                episode_scores, matches = self._episode_scores(
+                    safe_query, feed_id, None if mode == "keyword" else CANDIDATES
                 )
+                scores |= episode_scores
+                total += matches
 
-                # Fetch episode details for matching IDs
-                if episode_ids:
-                    placeholders = ",".join("%s" for _ in episode_ids)
-                    cursor = self.conn.cursor()
-                    cursor.execute(
-                        f"""
-                        SELECT e.id, e.title, e.feed_id,
-                               COALESCE(f.custom_title, f.title) as feed_title,
-                               e.published_at, e.description
-                        FROM episode e
-                        JOIN feed f ON e.feed_id = f.id
-                        WHERE e.id IN ({placeholders})
-                        """,
-                        episode_ids,
-                    )
-                    episode_data = {row[0]: row for row in cursor.fetchall()}
-
-                    # Normalize query for title matching
-                    query_lower = safe_query.lower()
-
-                    for rank, ep_id in enumerate(episode_ids):
-                        if ep_id not in episode_data:
-                            continue
-                        row = episode_data[ep_id]
-                        episode_title = row[1]
-                        title_lower = episode_title.lower()
-
-                        # Use negative segment_start to indicate episode match
-                        key = ("episode", row[0], -1, -1)
-                        rrf_score = 1.0 / (rrf_k + rank + 1)
-
-                        # Boost for title matches:
-                        # - 5x boost if query matches title exactly (ignoring case)
-                        # - 3x boost if query is contained in title
-                        # - 2x boost if title starts with query
-                        if query_lower == title_lower:
-                            rrf_score *= 5.0
-                        elif query_lower in title_lower:
-                            rrf_score *= 3.0
-                        elif title_lower.startswith(query_lower):
-                            rrf_score *= 2.0
-
-                        # Generate snippet from description (strip HTML and truncate)
-                        desc = row[5] or ""
-                        desc_clean = re.sub(r"<[^>]+>", "", desc)
-                        snippet = desc_clean[:200] + "..." if len(desc_clean) > 200 else desc_clean
-
-                        results_map[key] = {
-                            "episode_id": row[0],
-                            "episode_title": episode_title,
-                            "feed_id": row[2],
-                            "feed_title": row[3],
-                            "published_at": row[4],
-                            "segment_start": -1,
-                            "segment_end": -1,
-                            "text": snippet,
-                            "speaker": None,
-                            "keyword_rank": rank,
-                            "semantic_rank": None,
-                            "rrf_score": rrf_score,
-                            "match_type": "keyword",
-                            "result_type": "episode",
-                        }
-            except Exception as e:
-                logger.warning(f"Episode search failed: {e}")
-
-        # Keyword search on transcripts (FTS)
-        if mode in ("hybrid", "keyword"):
-            t_keyword_start = time.perf_counter()
-            try:
-                keyword_response = self.search(
-                    query=safe_query,
-                    feed_id=feed_id,
-                    limit=limit * 2,  # Get more results for fusion
-                )
-                t_keyword_end = time.perf_counter()
-                logger.info(f"[TIMING] Keyword search: {t_keyword_end - t_keyword_start:.3f}s")
-                for rank, result in enumerate(keyword_response.results):
-                    key = (
-                        "transcript",
-                        result.episode_id,
-                        result.segment_start,
-                        result.segment_end,
-                    )
-                    rrf_score = 1.0 / (rrf_k + rank + 1)
-
-                    if key in results_map:
-                        results_map[key]["keyword_rank"] = rank
-                        results_map[key]["rrf_score"] += rrf_score
-                        results_map[key]["match_type"] = "both"
-                    else:
-                        results_map[key] = {
-                            "episode_id": result.episode_id,
-                            "episode_title": result.episode_title,
-                            "feed_id": result.feed_id,
-                            "feed_title": result.feed_title,
-                            "published_at": result.published_at,
-                            "segment_start": result.segment_start,
-                            "segment_end": result.segment_end,
-                            "text": result.snippet,
-                            "speaker": result.speaker,
-                            "keyword_rank": rank,
-                            "semantic_rank": None,
-                            "rrf_score": rrf_score,
-                            "match_type": "keyword",
-                            "result_type": "transcript",
-                        }
-            except Exception as e:
-                logger.warning(f"Keyword search failed: {e}")
-
-        # Semantic search (vector similarity with pgvector)
-        if mode in ("hybrid", "semantic") and is_embeddings_available() and is_pgvector_available():
-            try:
-                t_embed_start = time.perf_counter()
-                query_embedding = generate_embedding(safe_query)
-                t_embed_end = time.perf_counter()
-                logger.info(f"[TIMING] Query embedding: {t_embed_end - t_embed_start:.3f}s")
-
-                t_vector_start = time.perf_counter()
-                vector_results = self._vector_search(
-                    query_embedding=query_embedding,
-                    feed_id=feed_id,
-                    limit=limit * 2,
-                )
-                t_vector_end = time.perf_counter()
-                logger.info(f"[TIMING] Vector search: {t_vector_end - t_vector_start:.3f}s")
-
-                for rank, row in enumerate(vector_results):
-                    key = (
-                        "transcript",
-                        row[0],
-                        row[5],
-                        row[6],
-                    )  # result_type, episode_id, segment_start, segment_end
-                    rrf_score = 1.0 / (rrf_k + rank + 1)
-
-                    if key in results_map:
-                        results_map[key]["semantic_rank"] = rank
-                        results_map[key]["rrf_score"] += rrf_score
-                        if results_map[key]["match_type"] == "keyword":
-                            results_map[key]["match_type"] = "both"
-                    else:
-                        results_map[key] = {
-                            "episode_id": row[0],
-                            "episode_title": row[1],
-                            "feed_id": row[2],
-                            "feed_title": row[3],
-                            "published_at": row[4],
-                            "segment_start": row[5],
-                            "segment_end": row[6],
-                            "text": row[7] or "",
-                            "speaker": row[9],
-                            "keyword_rank": None,
-                            "semantic_rank": rank,
-                            "rrf_score": rrf_score,
-                            "match_type": "semantic",
-                            "result_type": "transcript",
-                        }
-            except Exception as e:
-                logger.warning(f"Semantic search failed: {e}")
-
-        # Sort by RRF score (descending - higher is better)
-        sorted_results = sorted(
-            results_map.values(),
-            key=lambda x: x["rrf_score"],
-            reverse=True,
-        )
-
-        # Apply pagination (offset + limit)
-        limited = sorted_results[offset : offset + limit]
-
-        results = [
-            HybridSearchResult(
-                episode_id=r["episode_id"],
-                episode_title=r["episode_title"],
-                feed_id=r["feed_id"],
-                feed_title=r["feed_title"],
-                published_at=r["published_at"],
-                segment_start=r["segment_start"],
-                segment_end=r["segment_end"],
-                text=r["text"],
-                score=r["rrf_score"],
-                match_type=r["match_type"],
-                result_type=r.get("result_type", "transcript"),
-                speaker=r.get("speaker"),
+            # Nothing raises the score of a segment in keyword mode, so the
+            # first offset + limit are enough for the page.
+            segments, matches = self._segment_candidates(
+                safe_query, feed_id, offset + limit if mode == "keyword" else CANDIDATES
             )
-            for r in limited
-        ]
+            total += matches
+            for rank, (segment_id, *position) in enumerate(segments):
+                key = ("transcript", *position)
+                scores[key] = 1.0 / (RRF_K + rank + 1)
+                segment_ids[key] = segment_id
 
-        t_end = time.perf_counter()
-        logger.info(f"[TIMING] Total hybrid_search: {t_end - t_start:.3f}s")
+        vector_matches = {}
+        for rank, row in enumerate(vector_rows):
+            key = ("transcript", row[0], row[5], row[6])
+            if key not in vector_matches:
+                vector_matches[key] = row
+                scores[key] = scores.get(key, 0.0) + 1.0 / (RRF_K + rank + 1)
 
-        return HybridSearchResponse(
-            query=query,
-            total=len(sorted_results),
-            mode=mode,
-            results=results,
+        if mode != "keyword":
+            total = len(scores)
+
+        # Equal scores are common; the key makes the order the same on every page
+        ordered = sorted(scores, key=lambda key: (-scores[key], key))
+        page = ordered[offset : offset + limit]
+
+        episodes = self._episode_results([key[1] for key in page if key[0] == "episode"], scores)
+        segments = self._segment_results(
+            safe_query, {segment_ids[key]: key for key in page if key in segment_ids}, scores
+        )
+        results = []
+        for key in page:
+            if key[0] == "episode":
+                result = episodes.get(key[1])
+            elif key in segments:
+                result = segments[key]
+                if key in vector_matches:
+                    result.match_type = "both"
+            else:
+                result = self._vector_result(vector_matches[key], scores[key])
+            if result:
+                results.append(result)
+
+        logger.info(f"[TIMING] Total hybrid_search: {time.perf_counter() - started:.3f}s")
+        return HybridSearchResponse(query=query, total=total, mode=mode, results=results)
+
+    def _semantic_candidates(self, query: str, feed_id: int | None) -> list[tuple]:
+        """The segments closest to the query, as rows of _vector_search."""
+        from cast2md.db.connection import is_pgvector_available
+        from cast2md.search.embeddings import generate_embedding, is_embeddings_available
+
+        if not is_embeddings_available():
+            raise SemanticSearchUnavailableError("sentence-transformers is not installed")
+        if not is_pgvector_available():
+            raise SemanticSearchUnavailableError("pgvector is not installed")
+        try:
+            embedding = generate_embedding(query)
+        except Exception as e:
+            raise SemanticSearchUnavailableError(f"the model failed: {e}") from e
+        try:
+            return self._vector_search(embedding, feed_id=feed_id, limit=CANDIDATES)
+        except psycopg2.Error as e:
+            # The failed statement blocks the transaction for the keyword search
+            self.conn.rollback()
+            raise SemanticSearchUnavailableError(f"the vector search failed: {e}") from e
+
+    def _episode_scores(
+        self, query: str, feed_id: int | None, limit: int | None
+    ) -> tuple[dict[tuple, float], int]:
+        """Scores of the episodes that match in title or notes, and their number."""
+        from cast2md.db.repository import EpisodeRepository
+
+        episode_ids, total = EpisodeRepository(self.conn).search_episodes_fts(
+            query=query, feed_id=feed_id, limit=limit
+        )
+        cursor = execute(
+            self.conn, "SELECT id, title FROM episode WHERE id = ANY(%s)", (episode_ids,)
+        )
+        titles = dict(cursor.fetchall())
+
+        query_lower = query.lower()
+        scores = {}
+        for rank, episode_id in enumerate(episode_ids):
+            title = titles[episode_id].lower()
+            boost = 5.0 if title == query_lower else 3.0 if query_lower in title else 1.0
+            scores[("episode", episode_id)] = boost / (RRF_K + rank + 1)
+        return scores, total
+
+    def _segment_candidates(
+        self, query: str, feed_id: int | None, limit: int
+    ) -> tuple[list[tuple], int]:
+        """The best keyword matches in transcripts, and the number of all.
+
+        Returns:
+            ([(segment id, episode id, start, end)], total)
+        """
+        tsquery = build_flexible_tsquery(query)
+        if not tsquery:
+            return [], 0
+        cursor = execute(
+            self.conn,
+            """
+            SELECT MIN(t.id), t.episode_id, t.segment_start, t.segment_end, COUNT(*) OVER ()
+            FROM transcript_segments t
+            JOIN episode e ON e.id = t.episode_id
+            WHERE t.text_search @@ to_tsquery('english', %s)
+              AND (%s::int IS NULL OR e.feed_id = %s)
+            GROUP BY t.episode_id, t.segment_start, t.segment_end
+            ORDER BY MAX(ts_rank(t.text_search, to_tsquery('english', %s))) DESC,
+                     t.episode_id, t.segment_start, t.segment_end
+            LIMIT %s
+            """,
+            (tsquery, feed_id, feed_id, tsquery, limit),
+        )
+        rows = cursor.fetchall()
+        return [row[:4] for row in rows], rows[0][4] if rows else 0
+
+    def _episode_results(
+        self, episode_ids: list[int], scores: dict[tuple, float]
+    ) -> dict[int, HybridSearchResult]:
+        """Title matches of one page, by episode id."""
+        cursor = execute(
+            self.conn,
+            """
+            SELECT e.id, e.title, e.feed_id, COALESCE(f.custom_title, f.title),
+                   e.published_at, e.description
+            FROM episode e JOIN feed f ON f.id = e.feed_id
+            WHERE e.id = ANY(%s)
+            """,
+            (episode_ids,),
+        )
+        results = {}
+        for episode_id, title, feed_id, feed_title, published_at, description in cursor.fetchall():
+            notes = re.sub(r"<[^>]+>", "", description or "")
+            results[episode_id] = HybridSearchResult(
+                episode_id=episode_id,
+                episode_title=title,
+                feed_id=feed_id,
+                feed_title=feed_title,
+                published_at=published_at,
+                # A negative position marks a match outside the transcript
+                segment_start=-1,
+                segment_end=-1,
+                text=notes[:200] + "..." if len(notes) > 200 else notes,
+                score=scores[("episode", episode_id)],
+                match_type="keyword",
+                result_type="episode",
+            )
+        return results
+
+    def _segment_results(
+        self, query: str, keys: dict[int, tuple], scores: dict[tuple, float]
+    ) -> dict[tuple, HybridSearchResult]:
+        """Keyword matches of one page, by key; `keys` maps segment ids to keys."""
+        if not keys:
+            return {}
+        cursor = execute(
+            self.conn,
+            """
+            SELECT t.id, t.episode_id, e.title, e.feed_id, COALESCE(f.custom_title, f.title),
+                   e.published_at, t.segment_start, t.segment_end,
+                   ts_headline('english', t.text, to_tsquery('english', %s),
+                               'StartSel=<mark>, StopSel=</mark>, MaxFragments=1, MaxWords=32'),
+                   t.speaker
+            FROM transcript_segments t
+            JOIN episode e ON e.id = t.episode_id
+            JOIN feed f ON f.id = e.feed_id
+            WHERE t.id = ANY(%s)
+            """,
+            (build_flexible_tsquery(query), list(keys)),
+        )
+        return {
+            keys[row[0]]: HybridSearchResult(
+                episode_id=row[1],
+                episode_title=row[2],
+                feed_id=row[3],
+                feed_title=row[4],
+                published_at=row[5],
+                segment_start=row[6],
+                segment_end=row[7],
+                text=row[8],
+                score=scores[keys[row[0]]],
+                match_type="keyword",
+                speaker=row[9],
+            )
+            for row in cursor.fetchall()
+        }
+
+    @staticmethod
+    def _vector_result(row: tuple, score: float) -> HybridSearchResult:
+        return HybridSearchResult(
+            episode_id=row[0],
+            episode_title=row[1],
+            feed_id=row[2],
+            feed_title=row[3],
+            published_at=row[4],
+            segment_start=row[5],
+            segment_end=row[6],
+            text=row[7] or "",
+            score=score,
+            match_type="semantic",
+            speaker=row[9],
         )

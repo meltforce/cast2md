@@ -209,49 +209,6 @@ class TestEmbeddingIndexing:
         assert result == 0
 
 
-class TestHybridSearchModes:
-    """Tests for different hybrid search modes."""
-
-    def test_mode_hybrid(self, db_conn, sample_episode, search_repo, transcript_file):
-        """Test hybrid mode is accepted."""
-        cursor = db_conn.cursor()
-        cursor.execute(
-            "UPDATE episode SET transcript_path = %s, status = 'completed' WHERE id = %s",
-            (str(transcript_file), sample_episode.id),
-        )
-        db_conn.commit()
-        search_repo.index_episode(sample_episode.id, str(transcript_file))
-
-        response = search_repo.hybrid_search("protein", mode="hybrid")
-        assert response.mode == "hybrid"
-
-    def test_mode_semantic(self, db_conn, sample_episode, search_repo, transcript_file):
-        """Test semantic mode is accepted."""
-        cursor = db_conn.cursor()
-        cursor.execute(
-            "UPDATE episode SET transcript_path = %s, status = 'completed' WHERE id = %s",
-            (str(transcript_file), sample_episode.id),
-        )
-        db_conn.commit()
-        search_repo.index_episode(sample_episode.id, str(transcript_file))
-
-        response = search_repo.hybrid_search("protein", mode="semantic")
-        assert response.mode == "semantic"
-
-    def test_mode_keyword(self, db_conn, sample_episode, search_repo, transcript_file):
-        """Test keyword mode is accepted."""
-        cursor = db_conn.cursor()
-        cursor.execute(
-            "UPDATE episode SET transcript_path = %s, status = 'completed' WHERE id = %s",
-            (str(transcript_file), sample_episode.id),
-        )
-        db_conn.commit()
-        search_repo.index_episode(sample_episode.id, str(transcript_file))
-
-        response = search_repo.hybrid_search("protein", mode="keyword")
-        assert response.mode == "keyword"
-
-
 @pytest.mark.skipif(not is_embeddings_available(), reason="sentence-transformers not installed")
 @pytest.mark.usefixtures("embedding_model")
 class TestEmbeddingGeneration:

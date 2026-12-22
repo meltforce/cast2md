@@ -2,12 +2,12 @@
 
 from typing import Literal
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from cast2md.db.connection import get_db
 from cast2md.db.repository import EpisodeRepository, FeedRepository
-from cast2md.search.repository import TranscriptSearchRepository
+from cast2md.search.repository import SemanticSearchUnavailableError, TranscriptSearchRepository
 
 router = APIRouter(prefix="/api/search", tags=["search"])
 
@@ -366,6 +366,9 @@ def semantic_search(
     - **semantic**: Only semantic/vector similarity search
     - **keyword**: Only FTS5 keyword search
 
+    `mode` in the answer is the search that was done: a hybrid search without
+    the embedding model answers `keyword`, a semantic one 503.
+
     Example queries:
     - "protein and strength" - finds content about muscle, fitness, nutrition
     - "machine learning" - exact keyword match
@@ -373,12 +376,15 @@ def semantic_search(
     """
     with get_db() as conn:
         search_repo = TranscriptSearchRepository(conn)
-        response = search_repo.hybrid_search(
-            query=q,
-            feed_id=feed_id,
-            limit=limit,
-            mode=mode,
-        )
+        try:
+            response = search_repo.hybrid_search(
+                query=q,
+                feed_id=feed_id,
+                limit=limit,
+                mode=mode,
+            )
+        except SemanticSearchUnavailableError as e:
+            raise HTTPException(status_code=503, detail=f"Semantic search is unavailable: {e}")
 
     return SemanticSearchResponse(
         query=response.query,
