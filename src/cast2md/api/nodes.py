@@ -383,8 +383,8 @@ def claim_job(
         # Update heartbeat
         node_repo.update_heartbeat(node_id)
 
-        # Get next unclaimed transcription job
-        job = job_repo.get_next_unclaimed_job(JobType.TRANSCRIBE)
+        # Find and claim in one statement: two nodes poll at the same time
+        job = job_repo.claim_next_job(JobType.TRANSCRIBE, node_id=node_id, local_only=True)
 
         if not job:
             return ClaimJobResponse(
@@ -394,9 +394,6 @@ def claim_job(
                 audio_url="",
                 has_job=False,
             )
-
-        # Claim the job
-        job_repo.claim_job(job.id, node_id)
 
         # Update node status to busy
         node_repo.update_status(node_id, NodeStatus.BUSY, current_job_id=job.id)
@@ -612,9 +609,6 @@ def fail_job(
         # Mark job failed - this will handle retry logic
         job_repo.mark_failed(job_id, request.error_message, retry=request.retry)
 
-        # Also unclaim the job so it can be picked up again
-        job_repo.unclaim_job(job_id)
-
         # Update node status back to online
         node_repo.update_status(node.id, NodeStatus.ONLINE, current_job_id=None)
 
@@ -683,8 +677,7 @@ def claim_embed_job(
         # Update heartbeat
         node_repo.update_heartbeat(node_id)
 
-        # Get next unclaimed embed job
-        job = job_repo.get_next_unclaimed_job(JobType.EMBED)
+        job = job_repo.claim_next_job(JobType.EMBED, node_id=node_id, local_only=True)
 
         if not job:
             return ClaimEmbedJobResponse(
@@ -694,9 +687,6 @@ def claim_embed_job(
                 transcript_url="",
                 has_job=False,
             )
-
-        # Claim the job
-        job_repo.claim_job(job.id, node_id)
 
         # Get episode details
         episode = episode_repo.get_by_id(job.episode_id)

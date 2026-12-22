@@ -358,7 +358,7 @@ class TestJobClaiming:
 
     def test_claim_job(self, job_repo, sample_job):
         """Test claiming a job for a node."""
-        job_repo.claim_job(sample_job.id, "node-123")
+        job_repo.claim_next_job(JobType.DOWNLOAD, node_id="node-123", local_only=True)
 
         job = job_repo.get_by_id(sample_job.id)
         assert job.status == JobStatus.RUNNING
@@ -366,18 +366,9 @@ class TestJobClaiming:
         assert job.claimed_at is not None
         assert job.attempts == 1
 
-    def test_unclaim_job(self, job_repo, sample_job):
-        """Test unclaiming a job."""
-        job_repo.claim_job(sample_job.id, "node-123")
-        job_repo.unclaim_job(sample_job.id)
-
-        job = job_repo.get_by_id(sample_job.id)
-        assert job.assigned_node_id is None
-        assert job.claimed_at is None
-
     def test_get_jobs_by_node(self, job_repo, sample_job):
         """Test getting jobs assigned to a specific node."""
-        job_repo.claim_job(sample_job.id, "node-123")
+        job_repo.claim_next_job(JobType.DOWNLOAD, node_id="node-123", local_only=True)
 
         jobs = job_repo.get_jobs_by_node("node-123")
         assert len(jobs) == 1
