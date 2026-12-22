@@ -142,6 +142,15 @@ class EpisodeRepository:
         )
         return [Episode.from_row(row) for row in cursor.fetchall()]
 
+    def count_with_transcript(self) -> int:
+        """Count completed episodes with a transcript file."""
+        cursor = execute(
+            self.conn,
+            "SELECT COUNT(*) FROM episode WHERE status = %s AND transcript_path IS NOT NULL",
+            (EpisodeStatus.COMPLETED.value,),
+        )
+        return cursor.fetchone()[0]
+
     def get_transcript_paths(self, feed_id: int | None = None) -> dict[int, str]:
         """Map episode ID to transcript path for completed episodes with a transcript.
 

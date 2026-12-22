@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 
 import psycopg2.errors
 
-from cast2md.db.models import Job, JobStatus, JobType
+from cast2md.db.models import EpisodeStatus, Job, JobStatus, JobType
 from cast2md.db.sql import Connection, execute
 
 
@@ -349,6 +349,67 @@ class JobRepository:
         )
         return cursor.fetchone() is not None
 
+    def queue_missing_embeddings(self, block_size: int = 500) -> int:
+        """Queue an embedding job for every transcript without embeddings.
+
+        Works through the episodes in blocks and commits each, so that the
+        workers can start on the first ones and no lock is held for long. A job
+        that is queued elsewhere in the meantime is not an error: the unique
+        index on active jobs decides.
+
+        Returns:
+            Number of jobs queued.
+        """
+        queued = 0
+        last_id = 0
+        while True:
+            now = datetime.now().isoformat()
+            cursor = execute(
+                self.conn,
+                """
+                WITH missing AS (
+                    SELECT e.id FROM episode e
+                    WHERE e.id > %s AND e.status = %s AND e.transcript_path IS NOT NULL
+                      AND NOT EXISTS (
+                          SELECT 1 FROM segment_embeddings s WHERE s.episode_id = e.id
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM job_queue j
+                          WHERE j.episode_id = e.id AND j.job_type = %s
+                            AND j.status IN (%s, %s)
+                      )
+                    ORDER BY e.id
+                    LIMIT %s
+                ), inserted AS (
+                    INSERT INTO job_queue (
+                        episode_id, job_type, priority, status, attempts, scheduled_at, created_at
+                    )
+                    SELECT id, %s, 10, %s, 0, %s, %s FROM missing
+                    ON CONFLICT DO NOTHING
+                    RETURNING id
+                )
+                SELECT (SELECT MAX(id) FROM missing), (SELECT COUNT(*) FROM inserted)
+                """,
+                (
+                    last_id,
+                    EpisodeStatus.COMPLETED.value,
+                    JobType.EMBED.value,
+                    JobStatus.QUEUED.value,
+                    JobStatus.RUNNING.value,
+                    block_size,
+                    JobType.EMBED.value,
+                    JobStatus.QUEUED.value,
+                    now,
+                    now,
+                ),
+            )
+            block_end, inserted = cursor.fetchone()
+            self.conn.commit()
+            if block_end is None:
+                return queued
+            queued += inserted
+            last_id = block_end
+
     def mark_running(self, job_id: int, node_id: str = "local") -> None:
         """Mark a job as running.
 
@@ -413,8 +474,6 @@ class JobRepository:
         Returns:
             Tuple of (jobs_requeued, jobs_failed).
         """
-        from cast2md.db.models import EpisodeStatus
-
         now = datetime.now().isoformat()
 
         # Until 2026-12 a retry kept the owner of the failed attempt. With

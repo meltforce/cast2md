@@ -1157,9 +1157,7 @@ def batch_backfill_embeddings():
     and queues EMBED jobs for them. Uses low priority (10) so these
     don't interfere with normal operations.
     """
-    from cast2md.db.models import EpisodeStatus
     from cast2md.search.embeddings import is_embeddings_available
-    from cast2md.search.repository import TranscriptSearchRepository
 
     if not is_embeddings_available():
         raise HTTPException(
@@ -1167,36 +1165,8 @@ def batch_backfill_embeddings():
         )
 
     with get_db() as conn:
-        episode_repo = EpisodeRepository(conn)
-        job_repo = JobRepository(conn)
-        search_repo = TranscriptSearchRepository(conn)
-
-        # Get all completed episodes with transcripts
-        completed_episodes = episode_repo.get_by_status(EpisodeStatus.COMPLETED, limit=100000)
-        episodes_with_transcripts = [e for e in completed_episodes if e.transcript_path]
-
-        # Get episodes that already have embeddings
-        embedded_episode_ids = search_repo.get_embedded_episodes()
-
-        queued = 0
-        skipped = 0
-
-        for episode in episodes_with_transcripts:
-            if episode.id in embedded_episode_ids:
-                skipped += 1
-                continue
-
-            # Check if already has pending embed job
-            if job_repo.has_pending_job(episode.id, JobType.EMBED):
-                skipped += 1
-                continue
-
-            job_repo.create(
-                episode_id=episode.id,
-                job_type=JobType.EMBED,
-                priority=10,  # Low priority for backfill
-            )
-            queued += 1
+        queued = JobRepository(conn).queue_missing_embeddings()
+        skipped = EpisodeRepository(conn).count_with_transcript() - queued
 
     return BatchQueueResponse(
         queued=queued,
