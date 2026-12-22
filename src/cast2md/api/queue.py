@@ -8,6 +8,7 @@ Priority System:
 """
 
 from fastapi import APIRouter, HTTPException
+from psycopg2.errors import UniqueViolation
 from pydantic import BaseModel
 
 from cast2md.db.connection import get_db
@@ -463,8 +464,13 @@ def retry_job(job_id: int):
 
         # Reset job to queued. The method re-checks the failed status inside the
         # UPDATE, so a job that changed state since the read above is not reset.
-        if not repo.retry_failed_job(job_id):
-            raise HTTPException(status_code=409, detail="Job is no longer failed")
+        try:
+            if not repo.retry_failed_job(job_id):
+                raise HTTPException(status_code=409, detail="Job is no longer failed")
+        except UniqueViolation:
+            raise HTTPException(
+                status_code=409, detail="The episode already has an active job of this type"
+            )
 
     return MessageResponse(message="Job requeued", job_id=job_id)
 
@@ -1135,13 +1141,12 @@ def batch_retry_failed():
     """Retry all failed jobs."""
     with get_db() as conn:
         job_repo = JobRepository(conn)
-        count = job_repo.batch_retry_failed()
+        requeued, skipped = job_repo.batch_retry_failed()
 
-    return BatchQueueResponse(
-        queued=count,
-        skipped=0,
-        message=f"Retrying {count} failed jobs",
-    )
+    message = f"Retrying {requeued} failed jobs"
+    if skipped:
+        message += f", {skipped} skipped (the episode has another job of the same type)"
+    return BatchQueueResponse(queued=requeued, skipped=skipped, message=message)
 
 
 @router.post("/batch/embeddings/backfill", response_model=BatchQueueResponse)

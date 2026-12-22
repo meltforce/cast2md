@@ -2,6 +2,8 @@
 
 from datetime import datetime, timedelta
 
+import psycopg2.errors
+
 from cast2md.db.models import Job, JobStatus, JobType
 from cast2md.db.sql import Connection, execute
 
@@ -167,74 +169,6 @@ class JobRepository:
         row = cursor.fetchone()
         self.conn.commit()
         return Job.from_row(row) if row else None
-
-    def get_next_unclaimed_job(self, job_type: JobType) -> Job | None:
-        """Get the next queued job that hasn't been claimed by any node.
-
-        Used by distributed transcription nodes to claim work.
-        """
-        now = datetime.now().isoformat()
-        cursor = execute(
-            self.conn,
-            """
-            SELECT * FROM job_queue
-            WHERE job_type = %s
-              AND status = %s
-              AND assigned_node_id IS NULL
-              AND attempts < max_attempts
-              AND (next_retry_at IS NULL OR next_retry_at <= %s)
-            ORDER BY priority ASC, scheduled_at ASC
-            LIMIT 1
-            """,
-            (job_type.value, JobStatus.QUEUED.value, now),
-        )
-        row = cursor.fetchone()
-        return Job.from_row(row) if row else None
-
-    def claim_job(self, job_id: int, node_id: str) -> None:
-        """Claim a job for a specific node.
-
-        If the job has already exceeded max_attempts, it will be marked as failed
-        instead of claimed.
-        """
-        import logging
-
-        logger = logging.getLogger(__name__)
-
-        # Check if job has exceeded max_attempts
-        job = self.get_by_id(job_id)
-        if job and job.attempts >= job.max_attempts:
-            logger.warning(
-                f"Job {job_id} has {job.attempts}/{job.max_attempts} attempts, failing instead of claiming"
-            )
-            self.mark_failed(job_id, "Max attempts exceeded", retry=False)
-            return
-
-        now = datetime.now().isoformat()
-        execute(
-            self.conn,
-            """
-            UPDATE job_queue
-            SET assigned_node_id = %s, claimed_at = %s, status = %s, started_at = %s,
-                attempts = attempts + 1, progress_percent = 0
-            WHERE id = %s
-            """,
-            (node_id, now, JobStatus.RUNNING.value, now, job_id),
-        )
-        self.conn.commit()
-
-    def unclaim_job(self, job_id: int) -> None:
-        """Remove node assignment from a job (for retries or failed nodes)."""
-        execute(
-            self.conn,
-            """
-            UPDATE job_queue
-            SET assigned_node_id = NULL, claimed_at = NULL
-            WHERE id = %s
-            """,
-            (job_id,),
-        )
-        self.conn.commit()
 
     def resync_job(self, job_id: int, node_id: str) -> None:
         """Reassign a job to a node without incrementing attempts.
@@ -473,7 +407,7 @@ class JobRepository:
         """Reset all running jobs back to queued status or fail if max attempts exceeded.
 
         Called on server startup to handle jobs orphaned from previous run.
-        Also resets the episode status back to downloaded/pending as appropriate,
+        Also frees queued jobs that still name an owner, and resets the episode status back to downloaded/pending as appropriate,
         or to failed if max attempts exceeded.
 
         Returns:
@@ -483,21 +417,33 @@ class JobRepository:
 
         now = datetime.now().isoformat()
 
-        # Find running jobs WITHOUT assigned nodes (local server jobs only).
-        # Jobs with assigned_node_id set are being processed by remote nodes
-        # and should be left alone - the coordinator's job timeout will reclaim
-        # them if the node truly died.
+        # Until 2026-12 a retry kept the owner of the failed attempt. With
+        # distributed transcription on, no worker selects such a job.
+        execute(
+            self.conn,
+            """
+            UPDATE job_queue
+            SET assigned_node_id = NULL, claimed_at = NULL
+            WHERE status = %s AND assigned_node_id IS NOT NULL
+            """,
+            (JobStatus.QUEUED.value,),
+        )
+
+        # The server's own workers claim as 'local'. A job of a remote node is
+        # left alone: the node may still be working on it, and the
+        # coordinator's timeout reclaims it if not.
         cursor = execute(
             self.conn,
             """
             SELECT id, episode_id, job_type, attempts, max_attempts FROM job_queue
-            WHERE status = %s AND assigned_node_id IS NULL
+            WHERE status = %s AND (assigned_node_id IS NULL OR assigned_node_id = 'local')
             """,
             (JobStatus.RUNNING.value,),
         )
         running_jobs = cursor.fetchall()
 
         if not running_jobs:
+            self.conn.commit()
             return 0, 0
 
         jobs_to_requeue = []
@@ -525,8 +471,11 @@ class JobRepository:
                 [JobStatus.FAILED.value, now] + job_ids,
             )
 
-            # Set episode status to failed
+            # An embedding or transcript lookup that failed leaves the episode
+            # as it is: it may well be completed.
             for job_id, episode_id, job_type in jobs_to_fail:
+                if job_type not in (JobType.DOWNLOAD.value, JobType.TRANSCRIBE.value):
+                    continue
                 execute(
                     self.conn,
                     "UPDATE episode SET status = %s, error_message = %s WHERE id = %s",
@@ -571,7 +520,11 @@ class JobRepository:
         return len(jobs_to_requeue), len(jobs_to_fail)
 
     def mark_failed(self, job_id: int, error_message: str, retry: bool = True) -> None:
-        """Mark a job as failed, optionally scheduling a retry."""
+        """Mark a job as failed, optionally scheduling a retry.
+
+        Either way the job loses its owner, so that any worker can take the
+        next attempt.
+        """
         now = datetime.now()
 
         # Get current job to check attempts
@@ -588,7 +541,9 @@ class JobRepository:
                 self.conn,
                 """
                 UPDATE job_queue
-                SET status = %s, error_message = %s, next_retry_at = %s
+                SET status = %s, error_message = %s, next_retry_at = %s,
+                    assigned_node_id = NULL, claimed_at = NULL, started_at = NULL,
+                    progress_percent = NULL
                 WHERE id = %s
                 """,
                 (JobStatus.QUEUED.value, error_message, next_retry.isoformat(), job_id),
@@ -599,7 +554,8 @@ class JobRepository:
                 self.conn,
                 """
                 UPDATE job_queue
-                SET status = %s, error_message = %s, completed_at = %s
+                SET status = %s, error_message = %s, completed_at = %s,
+                    assigned_node_id = NULL, claimed_at = NULL
                 WHERE id = %s
                 """,
                 (JobStatus.FAILED.value, error_message, now.isoformat(), job_id),
@@ -815,13 +771,18 @@ class JobRepository:
 
         Returns:
             True if job was reset, False if not found or not failed.
+
+        Raises:
+            psycopg2.errors.UniqueViolation: If the episode already has an
+                active job of the same type.
         """
         cursor = execute(
             self.conn,
             """
             UPDATE job_queue
             SET status = %s, attempts = 0, error_message = NULL,
-                next_retry_at = NULL, completed_at = NULL
+                next_retry_at = NULL, completed_at = NULL, assigned_node_id = NULL,
+                claimed_at = NULL, started_at = NULL, progress_percent = NULL
             WHERE id = %s AND status = %s
             """,
             (JobStatus.QUEUED.value, job_id, JobStatus.FAILED.value),
@@ -847,7 +808,7 @@ class JobRepository:
             """
             UPDATE job_queue
             SET status = %s, error_message = 'Max attempts exceeded (job stuck repeatedly)',
-                completed_at = %s
+                completed_at = %s, assigned_node_id = NULL, claimed_at = NULL
             WHERE status = %s AND started_at < %s AND attempts >= max_attempts
             """,
             (JobStatus.FAILED.value, now, JobStatus.RUNNING.value, threshold),
@@ -859,7 +820,8 @@ class JobRepository:
             self.conn,
             """
             UPDATE job_queue
-            SET status = %s, started_at = NULL, error_message = NULL
+            SET status = %s, started_at = NULL, error_message = NULL,
+                assigned_node_id = NULL, claimed_at = NULL, progress_percent = NULL
             WHERE status = %s AND started_at < %s AND attempts < max_attempts
             """,
             (JobStatus.QUEUED.value, JobStatus.RUNNING.value, threshold),
@@ -869,24 +831,63 @@ class JobRepository:
         self.conn.commit()
         return jobs_requeued, jobs_failed
 
-    def batch_retry_failed(self) -> int:
-        """Retry all failed jobs.
+    def batch_retry_failed(self) -> tuple[int, int]:
+        """Retry the failed jobs, at most one per episode and job type.
+
+        Only one job per episode and type may be active
+        (idx_job_queue_episode_type_active), so the newest failure is retried,
+        and none where a newer job is already queued or running.
 
         Returns:
-            Number of jobs reset.
+            Tuple of (jobs_requeued, jobs_skipped).
         """
+        for attempt in range(3):
+            try:
+                cursor = execute(
+                    self.conn,
+                    """
+                    UPDATE job_queue
+                    SET status = %s, attempts = 0, error_message = NULL,
+                        next_retry_at = NULL, completed_at = NULL, assigned_node_id = NULL,
+                        claimed_at = NULL, started_at = NULL, progress_percent = NULL
+                    WHERE status = %s AND id IN (
+                        SELECT DISTINCT ON (failed.episode_id, failed.job_type) failed.id
+                        FROM job_queue failed
+                        WHERE failed.status = %s
+                          AND NOT EXISTS (
+                              SELECT 1 FROM job_queue active
+                              WHERE active.episode_id = failed.episode_id
+                                AND active.job_type = failed.job_type
+                                AND active.status IN (%s, %s)
+                          )
+                        ORDER BY failed.episode_id, failed.job_type, failed.id DESC
+                    )
+                    """,
+                    (
+                        JobStatus.QUEUED.value,
+                        JobStatus.FAILED.value,
+                        JobStatus.FAILED.value,
+                        JobStatus.QUEUED.value,
+                        JobStatus.RUNNING.value,
+                    ),
+                )
+                break
+            except psycopg2.errors.UniqueViolation:
+                # A job was queued between the subquery and the update; the
+                # next pass sees it.
+                self.conn.rollback()
+                if attempt == 2:
+                    raise
+        requeued = cursor.rowcount
+
         cursor = execute(
             self.conn,
-            """
-            UPDATE job_queue
-            SET status = %s, attempts = 0, error_message = NULL,
-                next_retry_at = NULL, completed_at = NULL
-            WHERE status = %s
-            """,
-            (JobStatus.QUEUED.value, JobStatus.FAILED.value),
+            "SELECT COUNT(*) FROM job_queue WHERE status = %s",
+            (JobStatus.FAILED.value,),
         )
+        skipped = cursor.fetchone()[0]
         self.conn.commit()
-        return cursor.rowcount
+        return requeued, skipped
 
     def count_stuck_jobs(self, threshold_minutes: int) -> int:
         """Count jobs that have been running longer than threshold.

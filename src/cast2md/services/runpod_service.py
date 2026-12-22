@@ -1162,6 +1162,7 @@ tail -f /dev/null
             Number of jobs released
         """
         from cast2md.db.connection import get_db
+        from cast2md.db.models import JobStatus
         from cast2md.db.repository import JobRepository, TranscriberNodeRepository
 
         released = 0
@@ -1176,8 +1177,8 @@ tail -f /dev/null
 
                 jobs = job_repo.get_jobs_by_node(node.id)
                 for job in jobs:
-                    if job.status.value in ("running", "queued"):
-                        job_repo.unclaim_job(job.id)
+                    if job.status == JobStatus.RUNNING:
+                        job_repo.release_job(job.id)
                         released += 1
                         logger.info(f"Released job {job.id} from node {node_name}")
 
