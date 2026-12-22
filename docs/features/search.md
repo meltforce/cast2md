@@ -131,6 +131,14 @@ GET /api/search/semantic?q={query}&mode={mode}&limit={limit}&feed_id={feed_id}
 | `limit` | `20` | Maximum results |
 | `feed_id` | *(all)* | Limit to specific feed |
 
+`mode` in the answer is the search that was done: without the embedding model a
+hybrid search answers with keyword results and `"mode": "keyword"`, and a
+semantic one with 503.
+
+`total` counts every match in keyword mode. In the other modes it counts the
+ranked candidates, at most 200 per source, because a similarity search has no
+natural end.
+
 ### Embedding Stats
 
 ```

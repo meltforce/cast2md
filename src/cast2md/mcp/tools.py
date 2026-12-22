@@ -463,7 +463,7 @@ def semantic_search(
         return remote.semantic_search(query, feed_id, limit, mode)
 
     from cast2md.db.connection import get_db
-    from cast2md.search.repository import TranscriptSearchRepository
+    from cast2md.search.repository import SemanticSearchUnavailableError, TranscriptSearchRepository
 
     # Validate mode
     valid_modes = ("hybrid", "semantic", "keyword")
@@ -472,12 +472,15 @@ def semantic_search(
 
     with get_db() as conn:
         search_repo = TranscriptSearchRepository(conn)
-        response = search_repo.hybrid_search(
-            query=query,
-            feed_id=feed_id,
-            limit=limit,
-            mode=mode,  # type: ignore
-        )
+        try:
+            response = search_repo.hybrid_search(
+                query=query,
+                feed_id=feed_id,
+                limit=limit,
+                mode=mode,  # type: ignore
+            )
+        except SemanticSearchUnavailableError as e:
+            return remote.semantic_search_unavailable(query, str(e))
 
     return {
         "query": response.query,
