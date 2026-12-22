@@ -4,6 +4,8 @@ Each test has a schema of its own in the test database, with pgvector reachable
 in `public`, so the tables of the other tests stay out of it.
 """
 
+import os
+
 import psycopg2
 import pytest
 
@@ -17,7 +19,7 @@ NEWEST = MIGRATIONS[-1]["version"]
 @pytest.fixture
 def empty_db(db_conn, monkeypatch):
     """A connection to an empty schema, which init_db uses as well."""
-    conn = psycopg2.connect(db_conn.dsn)
+    conn = psycopg2.connect(os.environ["DATABASE_URL"])
     cursor = conn.cursor()
     cursor.execute("DROP SCHEMA IF EXISTS init_test CASCADE")
     cursor.execute("CREATE SCHEMA init_test")
