@@ -4,11 +4,11 @@
 
 ![Feed List](../assets/images/feed-list.png)
 
-The main feeds page lists all subscribed podcasts with episode counts and status indicators.
+The feeds page (`/feeds`) lists all subscribed podcasts with episode counts and transcript progress.
 
 **Actions:**
 
-- **Add Feed** -- enter an RSS URL or Apple Podcasts URL
+- **Add feed** (in the header of every page) -- enter a podcast name, an RSS URL or an Apple Podcasts URL
 - Click a feed to view its episodes
 
 ## Feed Detail
@@ -21,20 +21,22 @@ Shows all episodes for a feed with status badges and action buttons.
 
 | Episode Status | Button | Action |
 |----------------|--------|--------|
-| `new` | "Get Transcript" | Queues transcript download from external sources |
-| `awaiting_transcript` | "Download Audio" | Queues audio download |
-| `needs_audio` | "Download Audio" | Queues audio download |
+| `new` | "Download audio" | Queues audio download, then transcription |
+| `awaiting_transcript` | "Download audio" | Queues audio download, then transcription |
+| `needs_audio` | "Download audio" | Queues audio download, then transcription |
 | `audio_ready` | "Transcribe" | Queues Whisper transcription |
 | `failed` | "Retry" | Queues download retry |
 | `completed` | *(link)* | Opens episode detail |
 
 **Batch Operations:**
 
-- **Get All Transcripts** -- queues transcript download for all new episodes
+- **Get all transcripts** -- queues audio download and transcription for all open episodes
+- **Queue a range** -- by position in the feed or by date
+- **Transcribe all** -- for episodes whose audio is already on the server
 
 **Real-time Updates:**
 
-The page polls for status updates every 2 seconds while jobs are in progress. Status badges and buttons update automatically.
+The page polls for status updates every 3 seconds while jobs are in progress. Status badges and buttons update automatically.
 
 ## Episode Detail
 
@@ -46,11 +48,11 @@ Shows full episode information with transcript viewer and manual action buttons.
 
 | Status | Actions |
 |--------|---------|
-| `new` | "Try Transcript Download", "Download Audio" |
-| `awaiting_transcript` | "Download Audio" |
-| `needs_audio` | "Download Audio" |
-| `audio_ready` | "Queue Transcription" |
-| `completed` | "Delete Audio" (if audio exists) |
+| `new` | "Look for a transcript", "Download audio" |
+| `awaiting_transcript` | "Download audio" |
+| `needs_audio` | "Download audio" |
+| `audio_ready` | "Transcribe" |
+| `completed` | "Delete audio" in the menu (if audio exists) |
 | `failed` | "Retry" |
 
 **Transcript Viewer:**
@@ -61,7 +63,7 @@ Shows full episode information with transcript viewer and manual action buttons.
 
 ## Feed Deletion
 
-1. Click "Delete Feed" on the feed detail page
+1. Open the menu on the feed detail page and choose "Delete feed"
 2. Type "delete" in the confirmation dialog
 3. Files are moved to trash (30-day recovery window)
 4. Database records are deleted immediately

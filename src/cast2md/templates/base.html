@@ -1,183 +1,74 @@
+{% from "_icons.html" import icon %}
 <!DOCTYPE html>
 <html lang="en" data-theme="auto">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{% block title %}cast2md{% endblock %}</title>
-    <script>
-        (function () {
-            const saved = localStorage.getItem('theme') || 'auto';
-            document.documentElement.setAttribute('data-theme', saved);
-        })();
-    </script>
+    <script>document.documentElement.setAttribute('data-theme', localStorage.getItem('theme') || 'auto');</script>
     <link rel="icon" href="/static/app-icon/favicon-32.png" sizes="32x32">
     <link rel="apple-touch-icon" href="/static/app-icon/apple-touch-icon-180.png">
     <link rel="manifest" href="/manifest.webmanifest">
     <meta name="apple-mobile-web-app-title" content="cast2md">
-    <meta name="theme-color" content="#f3f2f2" media="(prefers-color-scheme: light)">
-    <meta name="theme-color" content="#171615" media="(prefers-color-scheme: dark)">
-    <link rel="stylesheet" href="/static/homelab.css?v=modernist-4">
-    <link rel="stylesheet" href="/static/app.css?v=modernist-4">
-    {% block head %}{% endblock %}
+    <meta name="theme-color" content="#f4f3ef" media="(prefers-color-scheme: light)">
+    <meta name="theme-color" content="#151412" media="(prefers-color-scheme: dark)">
+    <link rel="stylesheet" href="/static/cast2md.css?v={{ asset_version }}">
+    <script src="/static/cast2md.js?v={{ asset_version }}" defer></script>
 </head>
 <body>
-    {% set path = request.url.path %}
-    {% set active_nav %}{% block nav_active %}{% if path == '/episodes' or path.startswith('/episodes/') %}episodes{% elif path.startswith('/feeds') %}feeds{% elif path.startswith('/search') %}search{% elif path.startswith('/admin') %}admin{% endif %}{% endblock %}{% endset %}
-    <nav class="nav" aria-label="Primary navigation">
-        <a class="nav-brand" href="/episodes">cast2md <span class="house">meltforce</span></a>
-        <a href="/episodes" {% if active_nav|trim == 'episodes' %}aria-current="page"{% endif %}>Episodes</a>
-        <a href="/feeds" {% if active_nav|trim == 'feeds' %}aria-current="page"{% endif %}>Feeds</a>
-        <a href="/search" {% if active_nav|trim == 'search' %}aria-current="page"{% endif %}>Search</a>
-        <span class="nav-end">
-            <a href="/admin" {% if active_nav|trim == 'admin' %}aria-current="page"{% endif %}>Admin</a>
-        </span>
+{% set nav_path = request.url.path %}
+{# Prefixed: a name set here overrides the one a page got from its route. #}
+{% set nav_jobs = open_jobs() %}
+{% set nav_items = [
+    ('/episodes', 'Episodes', 'library', nav_path.startswith('/episodes')),
+    ('/feeds', 'Feeds', 'podcast', nav_path.startswith('/feeds')),
+    ('/admin/queue', 'Queue', 'queue', nav_path == '/admin/queue'),
+    ('/admin', 'Status', 'status', nav_path == '/admin'),
+] %}
+{% macro badge() %}{% if nav_jobs %}<span class="badge" aria-label="{{ nav_jobs }} open jobs">{{ nav_jobs if nav_jobs < 1000 else '999+' }}</span>{% endif %}{% endmacro %}
+<div class="shell">
+    <header class="header">
+        <a href="/episodes" class="wordmark">cast2md</a>
+        <nav class="mainnav" aria-label="Main">
+            {% for href, label, glyph, active in nav_items %}<a href="{{ href }}"{% if active %} aria-current="page"{% endif %}>{{ label }}{% if label == 'Queue' %}{{ badge() }}{% endif %}</a>
+            {% endfor %}
+        </nav>
+        <form class="header-search" action="/search" role="search">
+            {{ icon('search') }}
+            <input type="search" name="q" aria-label="Search episodes and transcripts" placeholder="Search episodes and transcripts" autocomplete="off" data-search-field>
+            <kbd aria-hidden="true">⌘K</kbd>
+        </form>
+        <a href="/search" class="header-iconlink" aria-label="Search">{{ icon('search', 20) }}</a>
+        <div class="header-actions">
+            <button type="button" class="btn btn-primary btn-add" data-dialog="addFeedDialog">{{ icon('plus', 14, 2.4) }}Add feed</button>
+            <a href="/admin/settings" class="header-settings" aria-label="Settings"{% if nav_path in ['/admin/settings', '/admin/runpod'] %} aria-current="page"{% endif %}><span>{{ icon('settings') }}</span></a>
+        </div>
+    </header>
+
+    <div class="shell-main">
+        <main class="page">
+            {% block content %}{% endblock %}
+        </main>
+    </div>
+
+    <nav class="tabbar" aria-label="Main, phone">
+        {% for href, label, glyph, active in nav_items %}<a href="{{ href }}"{% if active %} aria-current="page"{% endif %}><span class="tab-icon">{{ icon(glyph, 20) }}{% if label == 'Queue' %}{{ badge() }}{% endif %}</span>{{ label }}</a>
+        {% endfor %}
     </nav>
+</div>
 
-    <main class="app-main">
-        {% block content %}{% endblock %}
-    </main>
-
-    <footer class="footer">
-        <span class="note">cast2md — Podcast Transcription Service</span>
-        {% if app_version %}
-        <a class="btn btn-ghost spacer compact" href="https://github.com/meltforce/cast2md/releases/tag/{{ app_version }}" target="_blank" rel="noopener">v{{ app_version }}</a>
-        {% endif %}
-    </footer>
-
-    <div class="tab-spacer" aria-hidden="true"></div>
-    <nav class="tabs" aria-label="Mobile navigation">
-        <a href="/feeds" {% if active_nav|trim in ['feeds', 'episodes'] %}aria-current="page"{% endif %}>Feeds</a>
-        <a href="/search" {% if active_nav|trim == 'search' %}aria-current="page"{% endif %}>Search</a>
-        <a href="/admin/queue" {% if path.startswith('/admin/queue') %}aria-current="page"{% endif %}>Queue</a>
-        <a href="/admin" {% if path.startswith('/admin') and not path.startswith('/admin/queue') %}aria-current="page"{% endif %}>Admin</a>
-    </nav>
-
-    <div id="toast-container" class="toast-container" aria-live="polite"></div>
-
-    <dialog id="confirmDialog" class="dialog">
-        <button type="button" class="btn btn-ghost btn-icon dialog-close" aria-label="Close" onclick="resolveConfirm(false)">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
-        </button>
-        <h2 class="dialog-title" id="confirmDialogTitle">Confirm</h2>
-        <p class="dialog-body" id="confirmDialogMessage"></p>
-        <div class="dialog-actions actions">
-            <button type="button" class="btn btn-secondary" onclick="resolveConfirm(false)">Cancel</button>
-            <button type="button" class="btn btn-primary" id="confirmDialogBtn" onclick="resolveConfirm(true)">Confirm</button>
-        </div>
-    </dialog>
-
-    <dialog id="promptDialog" class="dialog">
-        <button type="button" class="btn btn-ghost btn-icon dialog-close" aria-label="Close" onclick="resolvePrompt(null)">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
-        </button>
-        <h2 class="dialog-title" id="promptDialogTitle">Input</h2>
-        <div class="dialog-body field">
-            <label for="promptDialogInput" id="promptDialogMessage"></label>
-            <input class="input" type="text" id="promptDialogInput" autocomplete="off">
-        </div>
-        <div class="dialog-actions actions">
-            <button type="button" class="btn btn-secondary" onclick="resolvePrompt(null)">Cancel</button>
-            <button type="button" class="btn btn-primary" onclick="resolvePrompt(document.getElementById('promptDialogInput').value)">OK</button>
-        </div>
-    </dialog>
-
-    <script>
-        function showToast(message, type = 'info', duration = 4000) {
-            const container = document.getElementById('toast-container');
-            while (container.children.length >= 2) container.firstElementChild.remove();
-            const toast = document.createElement('div');
-            toast.className = `toast toast-${type}`;
-            toast.innerHTML = `<span class="toast-content"></span><button class="toast-close" aria-label="Dismiss"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>`;
-            toast.querySelector('.toast-content').textContent = message;
-            toast.querySelector('.toast-close').addEventListener('click', () => dismissToast(toast));
-            toast.addEventListener('click', (event) => {
-                if (!event.target.closest('button')) dismissToast(toast);
-            });
-            container.appendChild(toast);
-            const timeout = type === 'error' ? Math.max(duration, 6000) : duration;
-            setTimeout(() => dismissToast(toast), timeout);
-        }
-
-        function dismissToast(toast) {
-            if (!toast || toast.classList.contains('toast-out')) return;
-            toast.classList.add('toast-out');
-            setTimeout(() => toast.remove(), 150);
-        }
-
-        function showSuccess(message) { showToast(message, 'success'); }
-        function showError(message) { showToast(message, 'error'); }
-        function showInfo(message) { showToast(message, 'info'); }
-
-        let confirmResolver = null;
-        function showConfirm(message, title = 'Confirm', buttonText = 'Confirm') {
-            return new Promise((resolve) => {
-                confirmResolver = resolve;
-                document.getElementById('confirmDialogTitle').textContent = title;
-                document.getElementById('confirmDialogMessage').textContent = message;
-                document.getElementById('confirmDialogBtn').textContent = buttonText;
-                document.getElementById('confirmDialog').showModal();
-            });
-        }
-        function resolveConfirm(value) {
-            document.getElementById('confirmDialog').close();
-            if (confirmResolver) {
-                const resolve = confirmResolver;
-                confirmResolver = null;
-                resolve(value);
-            }
-        }
-        document.getElementById('confirmDialog').addEventListener('cancel', (event) => {
-            event.preventDefault();
-            resolveConfirm(false);
-        });
-
-        let promptResolver = null;
-        function showPrompt(message, defaultValue = '', title = 'Input') {
-            return new Promise((resolve) => {
-                promptResolver = resolve;
-                document.getElementById('promptDialogTitle').textContent = title;
-                document.getElementById('promptDialogMessage').textContent = message;
-                document.getElementById('promptDialogInput').value = defaultValue;
-                document.getElementById('promptDialog').showModal();
-                document.getElementById('promptDialogInput').focus();
-            });
-        }
-        function resolvePrompt(value) {
-            document.getElementById('promptDialog').close();
-            if (promptResolver) {
-                const resolve = promptResolver;
-                promptResolver = null;
-                resolve(value);
-            }
-        }
-        document.getElementById('promptDialog').addEventListener('cancel', (event) => {
-            event.preventDefault();
-            resolvePrompt(null);
-        });
-
-        function setTheme(theme) {
-            const value = ['auto', 'light', 'dark'].includes(theme) ? theme : 'auto';
-            document.documentElement.setAttribute('data-theme', value);
-            localStorage.setItem('theme', value);
-            document.querySelectorAll('[name="theme"]').forEach((input) => {
-                input.checked = input.value === value;
-            });
-        }
-
-        function toggleTheme() {
-            const values = ['auto', 'light', 'dark'];
-            const current = document.documentElement.getAttribute('data-theme') || 'auto';
-            setTheme(values[(values.indexOf(current) + 1) % values.length]);
-        }
-
-        document.addEventListener('DOMContentLoaded', () => {
-            const current = document.documentElement.getAttribute('data-theme') || 'auto';
-            document.querySelectorAll('[name="theme"]').forEach((input) => {
-                input.checked = input.value === current;
-                input.addEventListener('change', () => setTheme(input.value));
-            });
-        });
-    </script>
-    {% block scripts %}{% endblock %}
+<dialog id="addFeedDialog" class="dialog is-wide" aria-labelledby="addFeedTitle">
+    <div class="dialog-head">
+        <h2 class="dialog-title" id="addFeedTitle">Add feed</h2>
+        <button type="button" class="btn btn-icon" aria-label="Close" data-close>{{ icon('close') }}</button>
+    </div>
+    <div class="field">
+        <label for="feedInput">Podcast name, RSS URL or Apple Podcasts link</label>
+        <input class="input" id="feedInput" autocomplete="off" autofocus>
+    </div>
+    <div class="results" aria-live="polite"><p class="results-state">Results from the iTunes directory appear here.</p></div>
+</dialog>
+{% include "_dialogs.html" %}
+{% block scripts %}{% endblock %}
 </body>
 </html>

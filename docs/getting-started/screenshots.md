@@ -2,7 +2,7 @@
 
 ## Search
 
-The search page provides unified search across episode metadata and transcript content with result type badges (title, keyword, semantic).
+The search page provides unified search across episode metadata and transcript content.
 
 ![Search](../assets/images/search.png)
 
@@ -14,7 +14,7 @@ Chat with your podcasts using Claude or another LLM via the MCP server.
 
 ## Feed List
 
-The main feeds page shows all subscribed podcasts with episode counts and transcript progress.
+The feeds page shows all subscribed podcasts with episode counts and transcript progress.
 
 ![Feed List](../assets/images/feed-list.png)
 
@@ -32,7 +32,7 @@ Episode pages show full metadata, transcript viewer with timestamps, and action 
 
 ## Status Page
 
-The admin status page shows system health, worker status, remote transcriber nodes, and processing queue.
+The status page shows system health, worker status, and remote transcriber nodes.
 
 ![Status](../assets/images/status.png)
 
@@ -44,7 +44,7 @@ The queue page shows active and completed jobs with filtering by status.
 
 ## Settings
 
-The settings page provides configuration for all server options, transcriber node management, and RunPod GPU worker controls.
+The settings page provides configuration for all server options and transcriber node management.
 
 ![Settings](../assets/images/settings.png)
 

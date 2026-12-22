@@ -1,59 +1,111 @@
 {% extends "base.html" %}
-{% from "_macros.html" import episode_row %}
+{% from "_icons.html" import icon, status_chip %}
+{% from "_macros.html" import bar, cover, pager, state_note, thumb, working_list %}
 
 {% block title %}Episodes - cast2md{% endblock %}
-{% block nav_active %}episodes{% endblock %}
+
+{% set status_query = 'status=' ~ status_filter if status_filter != 'all' else '' %}
+{% set text_query = 'q=' ~ query|urlencode if query else '' %}
+{% set page_query = [text_query, status_query]|select|join('&') %}
+{% set back = '?back=episodes&back_url=' ~ ('/episodes?' ~ [page_query, 'page=' ~ page]|select|join('&'))|urlencode %}
+
+{% macro status_filter_nav(label) %}
+<nav class="seg" aria-label="{{ label }}">
+    {% for value, name in [('all', 'All'), ('completed', 'Done'), ('queued', 'Queued'), ('failed', 'Failed')] %}<a class="seg-opt" href="/episodes{{ '?' if text_query or value != 'all' }}{{ [text_query, 'status=' ~ value if value != 'all' else '']|select|join('&') }}"{% if status_filter == value %} aria-current="true"{% endif %}>{{ name }}</a>{% endfor %}
+</nav>
+{% endmacro %}
 
 {% block content %}
-<div class="reading-col">
-    <header class="stream-head">
-        <div>
-            <div class="kick">{{ feed_count }} feeds · {{ episode_count }} episodes · {{ transcribed_count }} transcribed</div>
-            <h1>Episodes</h1>
-        </div>
-        <div class="stream-meta">{% if last_polled %}Last polled {{ last_polled.strftime('%H:%M') }}{% else %}Never polled{% endif %} · {{ transcribing_count }} transcribing</div>
-    </header>
-
-    <form class="library-filters" method="get" action="/episodes">
-        <label class="search-field" for="episodeQuery">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-            <span class="visually-hidden">Search episodes</span>
-            <input class="input" id="episodeQuery" name="q" value="{{ query }}" placeholder="Search episodes and transcripts…">
-        </label>
-        <div class="filters library-chips">
-            {% for value, label in [('all', 'All'), ('completed', 'Completed'), ('queued', 'Queued'), ('failed', 'Failed')] %}
-            <a class="chip" href="/episodes{% if query %}?q={{ query|urlencode }}{% if value != 'all' %}&amp;status={{ value }}{% endif %}{% elif value != 'all' %}?status={{ value }}{% endif %}" {% if status_filter == value %}aria-current="true"{% endif %}>{{ label }}</a>
-            {% endfor %}
-        </div>
-    </form>
-
-    {% if items %}
-    <div class="media-stream">
-        {% set groups = namespace(current='') %}
-        {% for item in items %}
-            {% if item.group_label != groups.current %}
-                {% if not loop.first %}</div>{% endif %}
-                <div class="date-band">{{ item.group_label }}</div><div class="date-group">
-                {% set groups.current = item.group_label %}
-            {% endif %}
-            {% set back_url = ('/episodes?q=' ~ query|urlencode ~ ('&status=' ~ status_filter if status_filter != 'all' else '') ~ '&page=' ~ page)|urlencode %}
-            {{ episode_row(item, lead=loop.first and not query and status_filter == 'all', force_status=status_filter != 'all', href='/episodes/' ~ item.episode.id ~ '?back=episodes&back_url=' ~ back_url) }}
-        {% endfor %}</div>
+<header class="phead">
+    <div><div class="label is-accent">{{ today|day }}</div><h1>Episodes</h1></div>
+    <div class="phead-status">
+        {% if transcribing_count %}<span><strong>{{ transcribing_count }}</strong> transcribing</span>{% endif %}
+        {% if queued_count %}<a href="/admin/queue">{{ '{:,}'.format(queued_count) }} in the queue</a>{% endif %}
+        {% if failed_count %}<a class="is-alert" href="/episodes?status=failed">{{ icon('warn', 15) }}{{ '{:,}'.format(failed_count) }} failed</a>{% endif %}
+        <span class="is-mono">{{ '{:,}'.format(transcribed_count) }} of {{ '{:,}'.format(episode_count) }} transcribed</span>
     </div>
-    {% if total_pages > 1 %}
-    <nav class="reading-pagination" aria-label="Episode pages">
-        {% if page > 1 %}<a class="btn btn-ghost compact" href="?{% if query %}q={{ query|urlencode }}&amp;{% endif %}{% if status_filter != 'all' %}status={{ status_filter }}&amp;{% endif %}page={{ page - 1 }}">← Previous</a>{% endif %}
-        <span class="meta num">Page {{ page }} of {{ total_pages }}</span>
-        {% if page < total_pages %}<a class="btn btn-ghost compact" href="?{% if query %}q={{ query|urlencode }}&amp;{% endif %}{% if status_filter != 'all' %}status={{ status_filter }}&amp;{% endif %}page={{ page + 1 }}">Next →</a>{% endif %}
-    </nav>
-    {% endif %}
-    {% else %}
-    <section class="empty empty-reading">
-        <div class="kick">Library</div>
-        <h3>{% if query %}No episodes match “{{ query }}”.{% else %}Nothing transcribed yet.{% endif %}</h3>
-        <p>{% if query %}Try a shorter title or description query.{% else %}Add a podcast feed to begin building the library.{% endif %}</p>
-        <a class="btn btn-primary" href="/feeds">Add Feed</a>
-    </section>
-    {% endif %}
+</header>
+
+<div class="cols">
+    <div class="main">
+        <div class="hide-d phone-filter">{{ status_filter_nav('Status, phone') }}</div>
+
+        {% if query %}<p class="muted">{{ '{:,}'.format(total) }} episode{{ '' if total == 1 else 's' }} with “{{ query }}” in the title or show notes. <a href="/episodes{{ '?' ~ status_query if status_query }}">Clear</a></p>{% endif %}
+
+        {% if lead %}
+        {% set ep = lead.episode %}
+        <a class="lead-item" href="/episodes/{{ ep.id }}{{ back }}">
+            {{ thumb(lead.feed_image_url, ep.duration_seconds, 'lead-item-art') }}
+            <div class="lead-item-text">
+                <div class="lead-item-meta"><span class="feed-channel">{{ lead.feed_title }}</span><span>·</span><span>{{ ep.published_at|when }}</span></div>
+                <h2>{{ ep.title }}</h2>
+                {% if lead.summary %}<p>{{ lead.summary }}</p>{% endif %}
+                <div class="lead-item-foot">
+                    {% if ep.status.value == 'completed' %}
+                    <span class="chip is-sm">{{ ep.transcript_source|source_label if ep.transcript_source else 'No source' }} transcript</span>
+                    {% if lead.word_count %}<span class="lead-item-read">{{ '{:,}'.format(lead.word_count) }} words</span>{% endif %}
+                    {% else %}
+                    {{ status_chip(ep.status.value) }}<span class="lead-item-read">{{ state_note(ep.status.value, lead.working) }}</span>
+                    {% endif %}
+                </div>
+            </div>
+        </a>
+        {% endif %}
+
+        {% for day, group in items|groupby_day %}
+        <section class="day">
+            <h2 class="rule-label">{{ day }}</h2>
+            {% for item in group %}
+            {% set ep = item.episode %}
+            {% set state = ep.status.value %}
+            <a class="feed-row" href="/episodes/{{ ep.id }}{{ back }}">
+                {{ thumb(item.feed_image_url, ep.duration_seconds, 'is-sm feed-row-art') }}
+                <div class="feed-row-text">
+                    <div class="feed-row-meta"><span class="feed-channel">{{ item.feed_title }}</span>{% if ep.duration_seconds %}<span>· {{ ep.duration_seconds|duration }}</span>{% endif %}{% if state == 'completed' and ep.transcript_source %}<span>· {{ ep.transcript_source|source_label }}</span>{% endif %}{% if state != 'completed' %}{{ status_chip(state) }}{% endif %}</div>
+                    <h3>{{ ep.title }}</h3>
+                </div>
+                {% if item.working and item.working.progress is not none %}
+                <div class="feed-row-teaser"><span class="mono-meta">{{ item.working.worker }} · {{ item.working.progress }}%{% if ep.duration_seconds %} of {{ ep.duration_seconds|duration }}{% endif %}</span>{{ bar(item.working.progress) }}</div>
+                {% elif state == 'failed' and ep.error_message %}<p class="feed-row-teaser">{{ ep.error_message }}</p>
+                {% else %}<p class="feed-row-teaser">{{ item.summary or state_note(state, item.working) }}</p>{% endif %}
+            </a>
+            {% endfor %}
+        </section>
+        {% endfor %}
+
+        {% if not lead and not items %}
+        <section class="blank">
+            <div class="label">{{ 'Library' if status_filter == 'all' and not query else 'No match' }}</div>
+            {% if query %}
+            <h3>No episode matches “{{ query }}”.</h3>
+            <p class="lede">This looks at titles and show notes only. The search reads the transcripts as well.</p>
+            <div class="actions"><a class="btn btn-primary" href="/search?q={{ query|urlencode }}">Search transcripts</a><a class="btn" href="/episodes">All episodes</a></div>
+            {% elif status_filter != 'all' %}
+            <h3>{{ {'completed': 'No transcript yet.', 'queued': 'No open episode.', 'failed': 'No failed episode.'}[status_filter] }}</h3>
+            <div class="actions"><a class="btn" href="/episodes">All episodes</a></div>
+            {% else %}
+            <h3>No episodes yet.</h3>
+            <p class="lede">Add a podcast. cast2md reads its episodes and fetches the transcripts that already exist; audio is transcribed only where there is none.</p>
+            <div class="actions"><button type="button" class="btn btn-primary" data-dialog="addFeedDialog">Add feed</button></div>
+            {% endif %}
+        </section>
+        {% endif %}
+
+        {{ pager(page, total_pages, page_query) }}
+    </div>
+
+    <aside class="rail">
+        <div class="hide-m">{{ status_filter_nav('Status') }}</div>
+        {% if working_now %}<section><h2 class="label">Working now</h2>{{ working_list(working_now) }}</section>{% endif %}
+        {% if top_feeds %}
+        <section>
+            <h2 class="label">Feeds</h2>
+            {% for item in top_feeds %}<a class="facet" href="/feeds/{{ item.feed.id }}">{{ cover(item.feed.image_url, 'is-xs') }}<span class="n">{{ item.feed.display_title }}</span><span class="c">{{ item.episode_count }}</span></a>{% endfor %}
+            <a class="more" href="/feeds">All feeds</a>
+        </section>
+        {% endif %}
+    </aside>
 </div>
 {% endblock %}
+
+{% block scripts %}{% if working_now %}<script type="module">autoReload(15000);</script>{% endif %}{% endblock %}

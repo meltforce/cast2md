@@ -1,697 +1,244 @@
-{% extends "admin_base.html" %}
+{% extends "base.html" %}
+{% from "_icons.html" import icon, status_chip %}
 
-{% block title %}RunPod - Admin - cast2md{% endblock %}
+{% block title %}RunPod - cast2md{% endblock %}
 
-{% block admin_content %}
-<div class="page-head">
-    <hgroup>
-        <h1>RunPod GPU Workers</h1>
-        <p>On-demand GPU transcription pods</p>
-    </hgroup>
-</div>
+{% set settings_tab = 'runpod' %}
+{% set states = runpod_status.setup_states %}
+{% set known_pods = states|map(attribute='pod_id')|list %}
+{# A pod without a setup state was started by an earlier server process. #}
+{% set other_pods = runpod_status.active_pods|rejectattr('id', 'in', known_pods)|list %}
 
-{% if not runpod_status.available %}
-<!-- Not Configured Message -->
-<section class="section">
-    <h4>RunPod Not Configured</h4>
-    <p>To enable RunPod GPU workers, set your API key:</p>
-    <pre><code>RUNPOD_API_KEY=...   # From https://runpod.io/console/user/settings</code></pre>
-    <p>Server URL/IP are auto-detected. Tailscale auth key should be stored in <a href="https://www.runpod.io/console/user/secrets" target="_blank">RunPod Secrets</a> as <code>ts_auth_key</code>.</p>
-    <p>
-        <a href="https://console.runpod.io/deploy" target="_blank" rel="noopener">Open RunPod Console</a>
-    </p>
-</section>
-{% else %}
-
-<!-- Master Switch -->
-<section class="section">
-    <div>
-        <div>
-            <label>
-                <input class="input" type="checkbox" id="runpod-enabled-toggle" role="switch" {% if runpod_status.enabled %}checked{% endif %}>
-                <span>RunPod Enabled</span>
-            </label>
-            <small>
-                {% if runpod_status.enabled %}
-                GPU workers can be started manually or via auto-scale
-                {% else %}
-                Enable to use RunPod GPU workers for transcription
-                {% endif %}
-            </small>
-        </div>
-        <a href="https://console.runpod.io/deploy" target="_blank" rel="noopener" class="btn btn-ghost" role="button">
-            RunPod Console
-        </a>
-    </div>
-</section>
-
-{% if runpod_status.enabled %}
-<!-- Status Overview (only when enabled) -->
-<section class="section">
-    {% set running_pods = runpod_status.setup_states | selectattr('phase', 'equalto', 'ready') | list | length %}
-    {% set starting_pods = runpod_status.setup_states | rejectattr('phase', 'equalto', 'ready') | rejectattr('phase', 'equalto', 'failed') | list | length %}
-    <div class="hero">
-        <div class="hero-cell">
-            <h3>{{ running_pods }}</h3>
-            <p>Running</p>
-        </div>
-        <div class="hero-cell">
-            <h3>{{ starting_pods }}</h3>
-            <p>Starting</p>
-        </div>
-        <div class="hero-cell">
-            <h3>{{ runpod_status.max_pods }}</h3>
-            <p>Max Pods</p>
-        </div>
-        <div class="hero-cell">
-            <h3>{{ transcribe_queued }}{% if settings.runpod_auto_scale %} / {{ settings.runpod_scale_threshold }}{% endif %}</h3>
-            <p>{% if settings.runpod_auto_scale %}Queue / Threshold{% else %}Queued Jobs{% endif %}</p>
-        </div>
-    </div>
-</section>
-
-<!-- Actions -->
-<section class="section">
-    <div>
-        <button class="btn btn-primary" id="start-pod-btn" {% if not runpod_status.can_create %}disabled{% endif %}>
-            Start New Pod
-        </button>
-        <button id="terminate-all-btn" class="btn btn-secondary" {% if not runpod_status.active_pods and not runpod_status.setup_states %}disabled{% endif %}>
-            Terminate All
-        </button>
-        {% if not runpod_status.can_create and runpod_status.can_create_reason %}
-        <span>{{ runpod_status.can_create_reason }}</span>
+{% block content %}
+<header class="phead">
+    <div><div class="label is-accent">Settings</div><h1>RunPod</h1></div>
+    <div class="phead-status">
+        {% if not runpod_status.available %}<span>Not configured</span>
+        {% elif not runpod_status.enabled %}<span>Off</span>
+        {% else %}
+        <span><strong>{{ states|selectattr('phase', 'equalto', 'ready')|list|length + other_pods|length }}</strong> of {{ runpod_status.max_pods }} pods</span>
+        <span class="is-mono">{{ transcribe_queued }} job{{ '' if transcribe_queued == 1 else 's' }} waiting</span>
         {% endif %}
+        <a href="https://console.runpod.io/deploy" target="_blank" rel="noopener">RunPod console</a>
     </div>
-</section>
+</header>
 
-<!-- Active Pods -->
-{% if runpod_status.active_pods or runpod_status.setup_states %}
-<section class="section">
-    <h4>Pods</h4>
-    <table class="table">
-        <thead>
-            <tr>
-                <th>Name / Instance</th>
-                <th>Status</th>
-                <th>GPU</th>
-                <th>Actions</th>
-            </tr>
-        </thead>
-        <tbody>
-            {% for state in runpod_status.setup_states %}
-            <tr>
-                <td><strong>{{ state.pod_name or state.instance_id }}</strong></td>
-                <td>
-                    {% if state.phase == 'failed' %}
-                    <span class="status status-failed">FAILED</span>
-                    {% if state.error %}<small> {{ state.error[:40] }}{% if state.error|length > 40 %}...{% endif %}</small>{% endif %}
-                    {% elif state.phase == 'ready' %}
-                    <span>CREATED</span> &rarr;
-                    <span>SETUP</span> &rarr;
-                    <span class="status status-done">RUNNING</span>
-                    {% else %}
-                    {% set phase_map = {'creating': 0, 'starting': 1, 'connecting': 2, 'installing': 2} %}
-                    {% set step = phase_map.get(state.phase, 0) %}
-                    <span class="{% if step == 0 %}status status-running{% else %}muted{% endif %}">CREATED</span> &rarr;
-                    <span class="{% if step >= 1 %}status status-running{% else %}muted{% endif %}">SETUP</span> &rarr;
-                    <span>RUNNING</span>
-                    {% endif %}
-                </td>
-                <td>{{ state.gpu_type or '-' }}</td>
-                <td>
-                    {% if state.phase == 'failed' %}
-                    <button class="btn btn-ghost small dismiss-btn" data-instance-id="{{ state.instance_id }}">Dismiss</button>
-                    {% elif state.pod_id %}
-                    <button class="btn btn-ghost small terminate-btn" data-pod-id="{{ state.pod_id }}">Terminate</button>
-                    {% else %}
-                    -
-                    {% endif %}
-                </td>
-            </tr>
-            {% endfor %}
-            {# Only show active_pods that don't have a setup_state (orphaned pods) #}
-            {% set setup_pod_ids = runpod_status.setup_states | map(attribute='pod_id') | list %}
-            {% for pod in runpod_status.active_pods if pod.id not in setup_pod_ids %}
-            <tr>
-                <td>
-                    <strong>{{ pod.name }}</strong>
-                    <br><small>{{ pod.id }}</small>
-                </td>
-                <td>
-                    {% set pod_state = pod.status|lower %}
-                    <span class="status {{ 'status-running' if pod_state in ['running', 'starting'] else 'status-done' if pod_state in ['ready', 'completed'] else 'status-failed' if pod_state in ['failed', 'terminated'] else 'status-queued' }}">{{ pod.status }}</span>
-                </td>
-                <td>{{ pod.gpu_type }}</td>
-                <td>
-                    <button class="btn btn-ghost small terminate-btn" data-pod-id="{{ pod.id }}">Terminate</button>
-                </td>
-            </tr>
-            {% endfor %}
-        </tbody>
-    </table>
-</section>
-{% else %}
-<section class="section">
-    <p>No active pods. Click "Start New Pod" to create one.</p>
-</section>
-{% endif %}
-
-<!-- Settings -->
-<section class="section">
-    <header>
-        <h4>Settings</h4>
-        <button type="button" id="save-settings-btn" class="btn btn-ghost">Save Settings</button>
-    </header>
-    <div class="form-grid">
-        <label>
-            GPU Type
-            <div>
-                <select class="select" id="setting-gpu-type" name="runpod_gpu_type">
-                    {% for gpu in gpu_types %}
-                    <option value="{{ gpu.id }}" {% if gpu.id == settings.runpod_gpu_type %}selected{% endif %}>
-                        {{ gpu.display_name }}{% if gpu.memory_gb %} ({{ gpu.memory_gb }}GB){% endif %}{% if gpu.price_hr %} - ${{ "%.2f"|format(gpu.price_hr) }}/hr{% endif %}
-                    </option>
-                    {% endfor %}
-                </select>
-                <button type="button" id="refresh-gpus-btn" class="btn btn-ghost" title="Refresh GPU prices">Refresh</button>
-            </div>
-            <small>Sorted by price - fallback uses next cheapest available</small>
-        </label>
-        <label>
-            Transcription Model
-            <select class="select" id="setting-whisper-model" name="runpod_whisper_model">
-                {% for model in transcription_models %}
-                <option value="{{ model.id }}" {% if model.id == settings.runpod_whisper_model %}selected{% endif %}>{{ model.display_name }}</option>
-                {% endfor %}
-            </select>
-            <small>Parakeet (fast, 25 EU languages) or Whisper models</small>
-        </label>
-    </div>
-    <div class="form-grid">
-        <label>
-            Max Pods
-            <input class="input" type="number" id="setting-max-pods" name="runpod_max_pods" value="{{ settings.runpod_max_pods }}" min="1" max="10">
-            <small>Maximum concurrent GPU pods</small>
-        </label>
-        <label>
-            Scale Threshold
-            <input class="input" type="number" id="setting-scale-threshold" name="runpod_scale_threshold" value="{{ settings.runpod_scale_threshold }}" min="1" max="100" {% if not settings.runpod_auto_scale %}disabled{% endif %}>
-            <small>Start pods when queue exceeds this</small>
-        </label>
-    </div>
-    <label>
-        <input class="input" type="checkbox" id="setting-auto-scale" name="runpod_auto_scale" role="switch" {% if settings.runpod_auto_scale %}checked{% endif %}>
-        Auto-scale
-    </label>
-    <small>Automatically start pods when queue grows</small>
-
-    <hr>
-    <div>
-        <strong>Server:</strong> {{ runpod_status.server_url or 'Not detected' }} &nbsp;|&nbsp;
-        <strong>IP:</strong> {{ runpod_status.server_ip or 'Not detected' }}
-    </div>
-
-    <details class="disclose">
-        <summary class="kick">Manage Transcription Models</summary>
-        <table class="table" id="modelsTable">
-            <thead>
-                <tr>
-                    <th>Model ID</th>
-                    <th>Display Name</th>
-                    <th>Backend</th>
-                    <th>Actions</th>
-                </tr>
-            </thead>
-            <tbody>
-                {% for model in transcription_models %}
-                <tr>
-                    <td><code>{{ model.id }}</code></td>
-                    <td>{{ model.display_name }}</td>
-                    <td>{{ model.backend }}</td>
-                    <td>
-                        <button type="button" class="btn btn-ghost"
-                                onclick="deleteModel('{{ model.id }}')">Delete</button>
-                    </td>
-                </tr>
-                {% endfor %}
-            </tbody>
-        </table>
-
-        <details class="disclose">
-            <summary class="kick">Add Custom Model</summary>
-            <div>
-                <div class="form-grid">
-                    <label>
-                        Model ID
-                        <input class="input" type="text" id="newModelId" placeholder="e.g., distil-large-v3">
-                    </label>
-                    <label>
-                        Display Name
-                        <input class="input" type="text" id="newModelDisplayName" placeholder="e.g., Whisper distil-large-v3">
-                    </label>
+<div class="set">
+    {% include "_settings_nav.html" %}
+    <div class="setmain">
+        {% if not runpod_status.available %}
+        <section class="blank">
+            <div class="label">Not configured</div>
+            <h3>RunPod needs an API key.</h3>
+            <p class="lede">cast2md can start GPU pods for transcription when the queue grows. Set the key of your RunPod account as an environment variable and restart the server.</p>
+            <pre class="quoted">RUNPOD_API_KEY=…</pre>
+            <p class="muted">Store the Tailscale auth key in the <a href="https://www.runpod.io/console/user/secrets" target="_blank" rel="noopener">RunPod secrets</a> as <code>ts_auth_key</code>. The server's own address is detected.</p>
+            <div class="actions"><a class="btn btn-primary" href="https://runpod.io/console/user/settings" target="_blank" rel="noopener">{{ icon('external', 14) }}Create an API key</a></div>
+        </section>
+        {% else %}
+        <section class="setsec">
+            <h2>Pods</h2>
+            <p>GPU machines that are started for transcription and billed by the hour.</p>
+            <div class="rows">
+                <div class="srow">
+                    <div><label for="runpodEnabled"><strong>Use RunPod</strong></label><span class="h">Off: no pod is started, neither by hand nor by auto-scale.</span></div>
+                    <input type="checkbox" class="switch" role="switch" id="runpodEnabled"{% if runpod_status.enabled %} checked{% endif %}>
                 </div>
-                <div class="form-grid">
-                    <label>
-                        Backend
-                        <select class="select" id="newModelBackend">
-                            <option value="whisper">whisper</option>
-                            <option value="parakeet">parakeet</option>
+            </div>
+            {% if runpod_status.enabled %}
+            {% if states or other_pods %}
+            <table class="t">
+                <thead><tr><th scope="col" style="width: 44%">Pod</th><th scope="col">GPU</th><th scope="col">State</th><th scope="col">Action</th></tr></thead>
+                <tbody>
+                    {% for state in states %}
+                    <tr>
+                        <th scope="row"><span class="tt">{{ state.pod_name or state.instance_id }}</span>{% if state.error %}<span class="err">{{ state.error }}</span>{% elif state.message %}<span class="two">{{ state.message }}</span>{% endif %}</th>
+                        <td data-label="GPU">{{ state.gpu_type or '–' }}</td>
+                        <td data-label="State">{% if state.phase == 'ready' %}{{ status_chip('running') }}{% else %}{{ status_chip(state.phase) }}{% endif %}</td>
+                        <td>{% if state.phase == 'failed' %}<button type="button" class="btn" data-action="DELETE /api/runpod/setup-states/{{ state.instance_id }}">Dismiss</button>
+                            {% elif state.pod_id %}<button type="button" class="btn" data-action="DELETE /api/runpod/pods/{{ state.pod_id }}" data-confirm="The job it works on goes back into the queue." data-confirm-title="Terminate this pod?" data-confirm-button="Terminate" data-danger>Terminate</button>{% endif %}</td>
+                    </tr>
+                    {% endfor %}
+                    {% for pod in other_pods %}
+                    <tr>
+                        <th scope="row"><span class="tt">{{ pod.name }}</span><span class="two mono">{{ pod.id }}</span></th>
+                        <td data-label="GPU">{{ pod.gpu_type or '–' }}</td>
+                        <td data-label="State">{{ status_chip(pod.status|lower) }}</td>
+                        <td><button type="button" class="btn" data-action="DELETE /api/runpod/pods/{{ pod.id }}" data-confirm="The job it works on goes back into the queue." data-confirm-title="Terminate this pod?" data-confirm-button="Terminate" data-danger>Terminate</button></td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+            {% endif %}
+            <div class="toolbar disclose">
+                <span class="muted">{% if not runpod_status.can_create and runpod_status.can_create_reason %}{{ runpod_status.can_create_reason }}{% elif not states and not other_pods %}No pod is running.{% endif %}</span>
+                <div class="actions">
+                    {% if states or other_pods %}<button type="button" class="btn" data-action="DELETE /api/runpod/pods" data-confirm="Every running pod is shut down. Their jobs go back into the queue." data-confirm-title="Terminate all pods?" data-confirm-button="Terminate all" data-danger>Terminate all</button>{% endif %}
+                    <button type="button" class="btn btn-primary" id="startPod"{% if not runpod_status.can_create %} disabled{% endif %}>Start a pod</button>
+                </div>
+            </div>
+            {% endif %}
+        </section>
+
+        <section class="setsec">
+            <h2>Pod settings</h2>
+            <div class="rows">
+                <div class="srow">
+                    <div><label for="runpod_gpu_type"><strong>GPU</strong></label><span class="h">Sorted by price. If it is not available, the next cheapest one is used.</span></div>
+                    <div class="inline-form">
+                        <select class="select" id="runpod_gpu_type" data-setting>
+                            {# Without the API key's price list the configured GPU may be missing; saving must not swap it. #}
+                            {% if settings.runpod_gpu_type not in gpu_types|map(attribute='id')|list %}<option selected>{{ settings.runpod_gpu_type }}</option>{% endif %}
+                            {% for gpu in gpu_types %}<option value="{{ gpu.id }}"{% if gpu.id == settings.runpod_gpu_type %} selected{% endif %}>{{ gpu.display_name }}{% if gpu.memory_gb %}, {{ gpu.memory_gb }} GB{% endif %}{% if gpu.price_hr %}, ${{ '%.2f'|format(gpu.price_hr) }}/h{% endif %}</option>{% endfor %}
                         </select>
-                    </label>
-                    <div>
-                        <button class="btn btn-primary" type="button" onclick="addModel()">Add Model</button>
-                        <button type="button" class="btn btn-ghost" onclick="resetModels()">Reset to Defaults</button>
+                        <button type="button" class="btn btn-icon" id="refreshGpus" aria-label="Refresh prices">{{ icon('refresh', 14) }}</button>
                     </div>
                 </div>
+                <div class="srow">
+                    <div><label for="runpod_whisper_model"><strong>Model</strong></label><span class="h">Parakeet is fast and knows 25 European languages.</span></div>
+                    <select class="select" id="runpod_whisper_model" data-setting>
+                        {% for model in transcription_models %}<option value="{{ model.id }}"{% if model.id == settings.runpod_whisper_model %} selected{% endif %}>{{ model.display_name }}</option>{% endfor %}
+                    </select>
+                </div>
+                <div class="srow">
+                    <div><label for="runpod_max_pods"><strong>Pods at the same time</strong></label><span class="h">The upper limit, for auto-scale as well.</span></div>
+                    <input type="number" class="input" id="runpod_max_pods" min="1" max="10" value="{{ settings.runpod_max_pods }}" data-setting>
+                </div>
+                <div class="srow">
+                    <div><label for="runpod_auto_scale"><strong>Auto-scale</strong></label><span class="h">Starts pods on its own when the queue grows.</span></div>
+                    <input type="checkbox" class="switch" role="switch" id="runpod_auto_scale"{% if settings.runpod_auto_scale %} checked{% endif %} data-setting>
+                </div>
+                <div class="srow">
+                    <div><label for="runpod_scale_threshold"><strong>Auto-scale from</strong></label><span class="h">Waiting jobs above which a pod is started.</span></div>
+                    <input type="number" class="input" id="runpod_scale_threshold" min="1" max="100" value="{{ settings.runpod_scale_threshold }}"{% if not settings.runpod_auto_scale %} disabled{% endif %} data-setting>
+                </div>
+                <div class="srow">
+                    <div><strong>Server address</strong><span class="h">Where the pods reach this server.</span></div>
+                    <span class="mono-meta">{{ runpod_status.server_url or 'not detected' }}<br>{{ runpod_status.server_ip or 'no IP detected' }}</span>
+                </div>
             </div>
-        </details>
-    </details>
-</section>
+            <div class="disclose"><button type="button" class="btn btn-primary" id="savePodSettings">Save</button></div>
+        </section>
 
-<!-- Pod Run History -->
-<section class="section">
-    <header>
-        <h4>Run History (30 days)</h4>
-        {% if pod_run_stats %}
-        <div>
-            {{ pod_run_stats.total_runs }} runs &bull;
-            {{ pod_run_stats.total_hours }}h &bull;
-            ${{ "%.2f"|format(pod_run_stats.total_cost) }} total
-        </div>
-        {% endif %}
-    </header>
-    {% if pod_runs %}
-    <table class="table">
-        <thead>
-            <tr>
-                <th>Pod</th>
-                <th>GPU</th>
-                <th>Duration</th>
-                <th>Cost</th>
-                <th>Status</th>
-            </tr>
-        </thead>
-        <tbody>
-            {% for run in pod_runs %}
-            <tr>
-                <td>
-                    <strong>{{ run.pod_name }}</strong>
-                    <br><small>{{ run.started_at.strftime('%Y-%m-%d %H:%M') if run.started_at else '-' }}</small>
-                </td>
-                <td>{{ run.gpu_type }}{% if run.gpu_price_hr %}<br><small>${{ "%.2f"|format(run.gpu_price_hr) }}/hr</small>{% endif %}</td>
-                <td>
-                    {% if run.ended_at and run.started_at %}
-                    {% set duration_seconds = (run.ended_at - run.started_at).total_seconds() %}
-                    {% set hours = (duration_seconds // 3600) | int %}
-                    {% set minutes = ((duration_seconds % 3600) // 60) | int %}
-                    {{ hours }}h {{ minutes }}m
-                    {% elif run.status == 'running' %}
-                    <span>Running...</span>
-                    {% else %}
-                    -
-                    {% endif %}
-                </td>
-                <td>{% if run.cost is not none %}${{ "%.2f"|format(run.cost) }}{% else %}-{% endif %}</td>
-                <td>
-                    <span class="status {{ 'status-running' if run.status == 'running' else 'status-done' if run.status == 'completed' else 'status-failed' if run.status == 'failed' else 'status-queued' }}">{{ run.status }}</span>
-                </td>
-            </tr>
-            {% endfor %}
-        </tbody>
-    </table>
-    {% else %}
-    <p>No pod runs recorded yet. Start a pod to begin tracking costs.</p>
-    {% endif %}
-</section>
-
-{% else %}
-<!-- Disabled state - show settings but greyed out -->
-<section class="section">
-    <p>
-        RunPod is disabled. Enable it above to manage GPU workers.
-    </p>
-    <header>
-        <h4>Settings</h4>
-        <button type="button" id="save-settings-btn" class="btn btn-ghost">Save Settings</button>
-    </header>
-    <div class="form-grid">
-        <label>
-            GPU Type
-            <div>
-                <select class="select" id="setting-gpu-type" name="runpod_gpu_type">
-                    {% for gpu in gpu_types %}
-                    <option value="{{ gpu.id }}" {% if gpu.id == settings.runpod_gpu_type %}selected{% endif %}>
-                        {{ gpu.display_name }}{% if gpu.memory_gb %} ({{ gpu.memory_gb }}GB){% endif %}{% if gpu.price_hr %} - ${{ "%.2f"|format(gpu.price_hr) }}/hr{% endif %}
-                    </option>
+        <section class="setsec">
+            <h2>Pod models</h2>
+            <table class="t">
+                <thead><tr><th scope="col" style="width: 55%">Model</th><th scope="col">Backend</th><th scope="col">Action</th></tr></thead>
+                <tbody>
+                    {% for model in transcription_models %}
+                    <tr>
+                        <th scope="row"><span class="tt">{{ model.display_name }}</span><span class="two mono">{{ model.id }}</span></th>
+                        <td data-label="Backend">{{ model.backend }}</td>
+                        <td><button type="button" class="btn" data-action="DELETE /api/runpod/models/{{ model.id|urlencode }}" data-confirm="“{{ model.display_name }}” is no longer offered for pods." data-confirm-title="Delete this model?" data-confirm-button="Delete" data-danger>Delete</button></td>
+                    </tr>
                     {% endfor %}
-                </select>
-                <button type="button" id="refresh-gpus-btn" class="btn btn-ghost" title="Refresh GPU prices">Refresh</button>
-            </div>
-            <small>Sorted by price - fallback uses next cheapest available</small>
-        </label>
-        <label>
-            Transcription Model
-            <select class="select" id="setting-whisper-model" name="runpod_whisper_model">
-                {% for model in transcription_models %}
-                <option value="{{ model.id }}" {% if model.id == settings.runpod_whisper_model %}selected{% endif %}>{{ model.display_name }}</option>
-                {% endfor %}
-            </select>
-            <small>Parakeet (fast, 25 EU languages) or Whisper models</small>
-        </label>
-    </div>
-    <div class="form-grid">
-        <label>
-            Max Pods
-            <input class="input" type="number" id="setting-max-pods" name="runpod_max_pods" value="{{ settings.runpod_max_pods }}" min="1" max="10">
-            <small>Maximum concurrent GPU pods</small>
-        </label>
-        <label>
-            Scale Threshold
-            <input class="input" type="number" id="setting-scale-threshold" name="runpod_scale_threshold" value="{{ settings.runpod_scale_threshold }}" min="1" max="100" {% if not settings.runpod_auto_scale %}disabled{% endif %}>
-            <small>Start pods when queue exceeds this</small>
-        </label>
-    </div>
-    <label>
-        <input class="input" type="checkbox" id="setting-auto-scale" name="runpod_auto_scale" role="switch" {% if settings.runpod_auto_scale %}checked{% endif %}>
-        Auto-scale
-    </label>
-    <small>Automatically start pods when queue grows</small>
+                </tbody>
+            </table>
+            <details class="disclose">
+                <summary>Add a model</summary>
+                <form id="podModelForm">
+                    <div class="formgrid">
+                        <div class="field"><label for="newModelId">Model ID</label><input class="input" id="newModelId" name="id" placeholder="distil-large-v3" required></div>
+                        <div class="field"><label for="newModelDisplayName">Name</label><input class="input" id="newModelDisplayName" name="display_name" placeholder="Whisper distil-large-v3" required></div>
+                        <div class="field"><label for="newModelBackend">Backend</label><select class="select" id="newModelBackend" name="backend"><option value="whisper">whisper</option><option value="parakeet">parakeet</option></select></div>
+                    </div>
+                    <div class="actions"><button class="btn btn-primary">Add model</button></div>
+                </form>
+            </details>
+            <div class="disclose"><button type="button" class="linkbtn" data-action="POST /api/runpod/models/reset" data-confirm="Removes every model that was added here." data-confirm-title="Reset the pod models?" data-confirm-button="Reset" data-danger>Reset to the default models</button></div>
+        </section>
 
-    <hr>
-    <div>
-        <strong>Server:</strong> {{ runpod_status.server_url or 'Not detected' }} &nbsp;|&nbsp;
-        <strong>IP:</strong> {{ runpod_status.server_ip or 'Not detected' }}
+        <section class="setsec">
+            <h2>Runs</h2>
+            {% if pod_run_stats %}<p>{{ pod_run_stats.total_runs }} in the last 30 days, {{ pod_run_stats.total_hours }} hours, ${{ '%.2f'|format(pod_run_stats.total_cost) }}.</p>{% endif %}
+            {% if pod_runs %}
+            <table class="t">
+                <thead><tr><th scope="col" style="width: 34%">Pod</th><th scope="col" style="width: 22%">GPU</th><th scope="col">Duration</th><th scope="col">Cost</th><th scope="col">State</th></tr></thead>
+                <tbody>
+                    {% for run in pod_runs %}
+                    <tr>
+                        <th scope="row"><span class="tt">{{ run.pod_name }}</span><span class="two">{{ run.started_at.strftime('%Y-%m-%d %H:%M') if run.started_at else 'not started' }}</span></th>
+                        <td data-label="GPU">{{ run.gpu_type }}{% if run.gpu_price_hr %}, ${{ '%.2f'|format(run.gpu_price_hr) }}/h{% endif %}</td>
+                        <td data-label="Duration"><span class="mono">{% if run.ended_at and run.started_at %}{{ (run.ended_at - run.started_at).total_seconds()|duration or '0 min' }}{% elif run.status == 'running' %}running{% else %}–{% endif %}</span></td>
+                        <td data-label="Cost"><span class="mono">{% if run.cost is not none %}${{ '%.2f'|format(run.cost) }}{% else %}–{% endif %}</span></td>
+                        <td data-label="State">{{ status_chip(run.status) }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+            {% else %}<p>No pod has run yet.</p>{% endif %}
+        </section>
+        {% endif %}
     </div>
-</section>
-{% endif %}
-
-{% endif %}
+</div>
 {% endblock %}
 
 {% block scripts %}
-<script>
-document.addEventListener('DOMContentLoaded', function() {
-    // Master switch toggle
-    const enabledToggle = document.getElementById('runpod-enabled-toggle');
-    if (enabledToggle) {
-        enabledToggle.addEventListener('change', async function() {
-            const enabled = this.checked;
-            this.disabled = true;
+{% if runpod_status.available %}
+<script type="module">
+const byId = (id) => document.getElementById(id);
 
-            try {
-                const response = await fetch('/api/settings', {
-                    method: 'PUT',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ settings: { runpod_enabled: enabled ? 'true' : 'false' } })
-                });
-
-                if (response.ok) {
-                    // Reload page to show updated state
-                    window.location.reload();
-                } else {
-                    const data = await response.json();
-                    showToast('Error: ' + (data.detail || 'Failed to update'), 'error');
-                    this.checked = !enabled;
-                    this.disabled = false;
-                }
-            } catch (err) {
-                showToast('Error: ' + err.message, 'error');
-                this.checked = !enabled;
-                this.disabled = false;
-            }
-        });
+byId('runpodEnabled').addEventListener('change', async (event) => {
+    const toggle = event.target;
+    toggle.disabled = true;
+    if (!await submitAndReload('PUT', '/api/settings', {settings: {runpod_enabled: String(toggle.checked)}})) {
+        toggle.checked = !toggle.checked;
+        toggle.disabled = false;
     }
-
-    const startBtn = document.getElementById('start-pod-btn');
-    const terminateAllBtn = document.getElementById('terminate-all-btn');
-
-    // Start pod
-    if (startBtn) {
-        startBtn.addEventListener('click', async function() {
-            if (!await showConfirm('Start a new RunPod GPU worker?', 'Start Pod', 'Start')) return;
-
-            startBtn.disabled = true;
-            startBtn.setAttribute('aria-busy', 'true');
-
-            try {
-                const response = await fetch('/api/runpod/pods', { method: 'POST' });
-                const data = await response.json();
-
-                if (response.ok) {
-                    showToast('Pod creation started: ' + data.instance_id, 'success');
-                    setTimeout(() => window.location.reload(), 2000);
-                } else {
-                    showToast('Error: ' + data.detail, 'error');
-                    startBtn.disabled = false;
-                    startBtn.removeAttribute('aria-busy');
-                }
-            } catch (err) {
-                showToast('Error: ' + err.message, 'error');
-                startBtn.disabled = false;
-                startBtn.removeAttribute('aria-busy');
-            }
-        });
-    }
-
-    // Terminate all
-    if (terminateAllBtn) {
-        terminateAllBtn.addEventListener('click', async function() {
-            if (!await showConfirm('Terminate ALL running RunPod workers?', 'Terminate All', 'Terminate')) return;
-
-            terminateAllBtn.disabled = true;
-            terminateAllBtn.setAttribute('aria-busy', 'true');
-
-            try {
-                const response = await fetch('/api/runpod/pods', { method: 'DELETE' });
-                const data = await response.json();
-
-                if (response.ok) {
-                    showToast(data.message, 'success');
-                    setTimeout(() => window.location.reload(), 1000);
-                } else {
-                    showToast('Error: ' + data.detail, 'error');
-                    terminateAllBtn.disabled = false;
-                    terminateAllBtn.removeAttribute('aria-busy');
-                }
-            } catch (err) {
-                showToast('Error: ' + err.message, 'error');
-                terminateAllBtn.disabled = false;
-                terminateAllBtn.removeAttribute('aria-busy');
-            }
-        });
-    }
-
-    // Individual terminate buttons
-    document.querySelectorAll('.terminate-btn').forEach(btn => {
-        btn.addEventListener('click', async function() {
-            const podId = this.dataset.podId;
-            if (!await showConfirm('Terminate this pod?', 'Terminate Pod', 'Terminate')) return;
-
-            this.disabled = true;
-            this.setAttribute('aria-busy', 'true');
-
-            try {
-                const response = await fetch('/api/runpod/pods/' + podId, { method: 'DELETE' });
-                const data = await response.json();
-
-                if (response.ok) {
-                    showToast('Pod terminated', 'success');
-                    setTimeout(() => window.location.reload(), 1000);
-                } else {
-                    showToast('Error: ' + data.detail, 'error');
-                    this.disabled = false;
-                    this.removeAttribute('aria-busy');
-                }
-            } catch (err) {
-                showToast('Error: ' + err.message, 'error');
-                this.disabled = false;
-                this.removeAttribute('aria-busy');
-            }
-        });
-    });
-
-    // Dismiss failed setup state buttons
-    document.querySelectorAll('.dismiss-btn').forEach(btn => {
-        btn.addEventListener('click', async function() {
-            const instanceId = this.dataset.instanceId;
-
-            this.disabled = true;
-            this.setAttribute('aria-busy', 'true');
-
-            try {
-                const response = await fetch('/api/runpod/setup-states/' + instanceId, { method: 'DELETE' });
-                const data = await response.json();
-
-                if (response.ok) {
-                    showToast('Dismissed', 'success');
-                    this.closest('tr').remove();
-                } else {
-                    showToast('Error: ' + data.detail, 'error');
-                    this.disabled = false;
-                    this.removeAttribute('aria-busy');
-                }
-            } catch (err) {
-                showToast('Error: ' + err.message, 'error');
-                this.disabled = false;
-                this.removeAttribute('aria-busy');
-            }
-        });
-    });
-
-    // Auto-scale toggle - enable/disable threshold field
-    const autoScaleToggle = document.getElementById('setting-auto-scale');
-    const thresholdInput = document.getElementById('setting-scale-threshold');
-    if (autoScaleToggle && thresholdInput) {
-        autoScaleToggle.addEventListener('change', function() {
-            thresholdInput.disabled = !this.checked;
-        });
-    }
-
-    // Save settings button
-    const saveBtn = document.getElementById('save-settings-btn');
-    if (saveBtn) {
-        saveBtn.addEventListener('click', async function() {
-            saveBtn.disabled = true;
-            saveBtn.setAttribute('aria-busy', 'true');
-
-            const settings = {
-                runpod_gpu_type: document.getElementById('setting-gpu-type')?.value,
-                runpod_whisper_model: document.getElementById('setting-whisper-model')?.value,
-                runpod_max_pods: document.getElementById('setting-max-pods')?.value,
-                runpod_scale_threshold: document.getElementById('setting-scale-threshold')?.value,
-                runpod_auto_scale: document.getElementById('setting-auto-scale')?.checked ? 'true' : 'false',
-            };
-
-            try {
-                const response = await fetch('/api/settings', {
-                    method: 'PUT',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ settings })
-                });
-
-                if (response.ok) {
-                    showToast('Settings saved', 'success');
-                } else {
-                    const data = await response.json();
-                    showToast('Error: ' + (data.detail || 'Failed to save'), 'error');
-                }
-            } catch (err) {
-                showToast('Error: ' + err.message, 'error');
-            } finally {
-                saveBtn.disabled = false;
-                saveBtn.removeAttribute('aria-busy');
-            }
-        });
-    }
-
-    // Refresh GPU prices button
-    const refreshGpusBtn = document.getElementById('refresh-gpus-btn');
-    if (refreshGpusBtn) {
-        refreshGpusBtn.addEventListener('click', async function() {
-            refreshGpusBtn.disabled = true;
-            refreshGpusBtn.setAttribute('aria-busy', 'true');
-            refreshGpusBtn.textContent = '';
-
-            try {
-                const response = await fetch('/api/runpod/gpu-types/refresh', { method: 'POST' });
-                const data = await response.json();
-
-                if (response.ok && data.gpu_types) {
-                    // Update the select options
-                    const select = document.getElementById('setting-gpu-type');
-                    const currentValue = select.value;
-                    select.innerHTML = data.gpu_types.map(gpu => {
-                        const price = gpu.price_hr ? ` - $${gpu.price_hr.toFixed(2)}/hr` : '';
-                        const mem = gpu.memory_gb ? ` (${gpu.memory_gb}GB)` : '';
-                        const selected = gpu.id === currentValue ? ' selected' : '';
-                        return `<option value="${gpu.id}"${selected}>${gpu.display_name}${mem}${price}</option>`;
-                    }).join('');
-                    showToast(`Updated ${data.gpu_types.length} GPU types`, 'success');
-                } else {
-                    showToast('Error: ' + (data.detail || 'Failed to refresh'), 'error');
-                }
-            } catch (err) {
-                showToast('Error: ' + err.message, 'error');
-            } finally {
-                refreshGpusBtn.disabled = false;
-                refreshGpusBtn.removeAttribute('aria-busy');
-                refreshGpusBtn.textContent = 'Refresh';
-            }
-        });
-    }
-
-    // Auto-refresh if pods are starting
-    {% if runpod_status.setup_states %}
-    setTimeout(() => window.location.reload(), 5000);
-    {% endif %}
 });
 
-// Model management functions
-async function addModel() {
-    const modelId = document.getElementById('newModelId').value.trim();
-    const displayName = document.getElementById('newModelDisplayName').value.trim();
-    const backend = document.getElementById('newModelBackend').value;
-
-    if (!modelId || !displayName) {
-        showToast('Model ID and Display Name are required', 'error');
-        return;
-    }
-
+byId('startPod')?.addEventListener('click', async (event) => {
+    const button = event.target;
+    if (!await showConfirm('Starts one GPU pod. It is billed until it ends.', 'Start a pod?', 'Start')) return;
+    button.disabled = true;
     try {
-        const response = await fetch('/api/runpod/models', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ id: modelId, display_name: displayName, backend: backend })
-        });
-        const data = await response.json();
-
-        if (response.ok) {
-            showToast(data.message, 'success');
-            setTimeout(() => window.location.reload(), 1000);
-        } else {
-            showToast('Error: ' + (data.detail || 'Failed to add model'), 'error');
-        }
-    } catch (err) {
-        showToast('Error: ' + err.message, 'error');
+        const data = await api('POST', '/api/runpod/pods');
+        reloadWith(`Pod ${data.instance_id} is being created`);
+    } catch (error) {
+        showError(error.message);
+        button.disabled = false;
     }
-}
+});
 
-async function deleteModel(modelId) {
-    if (!await showConfirm(`Delete model "${modelId}"?`, 'Delete Model', 'Delete')) return;
+byId('runpod_auto_scale').addEventListener('change', (event) => {
+    byId('runpod_scale_threshold').disabled = !event.target.checked;
+});
 
+byId('savePodSettings').addEventListener('click', async () => {
+    const values = {};
+    for (const field of document.querySelectorAll('[data-setting]')) {
+        if (!field.reportValidity()) return;
+        values[field.id] = field.type === 'checkbox' ? String(field.checked) : field.value;
+    }
+    await submitAndReload('PUT', '/api/settings', {settings: values});
+});
+
+byId('refreshGpus').addEventListener('click', async (event) => {
+    const button = event.currentTarget;
+    const select = byId('runpod_gpu_type');
+    button.disabled = true;
     try {
-        const response = await fetch(`/api/runpod/models/${encodeURIComponent(modelId)}`, { method: 'DELETE' });
-        const data = await response.json();
-
-        if (response.ok) {
-            showToast(data.message, 'success');
-            setTimeout(() => window.location.reload(), 1000);
-        } else {
-            showToast('Error: ' + (data.detail || 'Failed to delete'), 'error');
-        }
-    } catch (err) {
-        showToast('Error: ' + err.message, 'error');
+        const {gpu_types: gpus} = await api('POST', '/api/runpod/gpu-types/refresh');
+        const chosen = select.value;
+        select.replaceChildren(...gpus.map((gpu) => {
+            const memory = gpu.memory_gb ? `, ${gpu.memory_gb} GB` : '';
+            const price = gpu.price_hr ? `, $${gpu.price_hr.toFixed(2)}/h` : '';
+            return new Option(`${gpu.display_name}${memory}${price}`, gpu.id, false, gpu.id === chosen);
+        }));
+        showSuccess(`Prices of ${gpus.length} GPUs refreshed`);
+    } catch (error) {
+        showError(error.message);
+    } finally {
+        button.disabled = false;
     }
-}
+});
 
-async function resetModels() {
-    if (!await showConfirm('Reset models to defaults? This will remove all custom models.', 'Reset Models')) return;
-
-    try {
-        const response = await fetch('/api/runpod/models/reset', { method: 'POST' });
-        const data = await response.json();
-
-        if (response.ok) {
-            showToast(data.message, 'success');
-            setTimeout(() => window.location.reload(), 1000);
-        } else {
-            showToast('Error: ' + (data.detail || 'Failed to reset'), 'error');
-        }
-    } catch (err) {
-        showToast('Error: ' + err.message, 'error');
-    }
-}
+byId('podModelForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    await submitAndReload('POST', '/api/runpod/models', Object.fromEntries(new FormData(event.target)));
+});
+{% if states|rejectattr('phase', 'in', ['ready', 'failed'])|list %}autoReload(5000);{% elif states %}autoReload(15000);{% endif %}
 
 </script>
+{% endif %}
 {% endblock %}

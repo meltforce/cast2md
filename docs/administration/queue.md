@@ -4,11 +4,12 @@
 
 The queue page (`/queue`) provides a detailed view of the job processing queue.
 
-## Stats Grid
+## Summary
 
-- Queued, running, completed, and failed job counts
+- Queued, running, stuck, completed, and failed job counts
+- One entry per worker with its state and current progress
 
 ## Job List
 
 - Job type, episode, status, worker assignment, timestamps
-- Filter by status dropdown
+- Filter by status

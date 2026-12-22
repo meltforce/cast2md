@@ -295,6 +295,7 @@ def reset_setting(key: str):
     with get_db() as conn:
         repo = SettingsRepository(conn)
         repo.delete(key)
+    reload_settings()
 
     return MessageResponse(message=f"Setting '{key}' reset to default.")
 
@@ -307,6 +308,7 @@ def reset_all_settings():
         repo = SettingsRepository(conn)
         for key in configurable:
             repo.delete(key)
+    reload_settings()
 
     return MessageResponse(message="All settings reset to defaults.")
 

@@ -1,648 +1,339 @@
-{% extends "admin_base.html" %}
+{% extends "base.html" %}
 
-{% block title %}Settings - Admin - cast2md{% endblock %}
+{% block title %}Settings - cast2md{% endblock %}
 
-{% block admin_content %}
-<div class="page-head">
-    <hgroup>
-        <h1>Settings</h1>
-        <p>Admin</p>
-    </hgroup>
-    <div class="page-head-actions">
-        <button class="btn btn-primary" type="submit" form="settingsForm">Save</button>
-        <button type="button" class="btn btn-secondary" onclick="resetAllSettings()">Reset All</button>
+{% macro section(title, text, container='') %}
+<section class="setsec">
+    <h2>{{ title }}</h2>
+    {% if text %}<p>{{ text }}</p>{% endif %}
+    {% if container %}<div class="rows" data-section="{{ container }}"></div>{% endif %}
+    {% if caller %}{{ caller() }}{% endif %}
+</section>
+{% endmacro %}
+
+{% macro panel(name) %}<div class="setpanel" data-panel="{{ name }}" data-active="{{ 'true' if settings_tab == name else 'false' }}">{{ caller() }}</div>{% endmacro %}
+
+{% block content %}
+<header class="phead">
+    <div><div class="label is-accent">Service</div><h1>Settings</h1></div>
+    <div class="actions">
+        <button type="button" class="btn btn-lg" id="resetAll">Reset all</button>
+        <button type="button" class="btn btn-primary" id="saveSettings">Save</button>
     </div>
-</div>
+</header>
 
-<div class="settings-layout">
-<aside class="rail desktop-only" aria-label="Settings sections">
-    {% for value, label in [('general', 'General'), ('transcription', 'Transcription'), ('models', 'Models'), ('nodes', 'Nodes')] %}<a class="rail-item" href="?tab={{ value }}" {% if settings_tab == value %}aria-selected="true"{% endif %}>{{ label }}</a>{% endfor %}
-    <a class="rail-item" href="/admin/runpod">RunPod</a>
-    {% for value, label in [('feeds', 'Feeds'), ('storage', 'Storage')] %}<a class="rail-item" href="?tab={{ value }}" {% if settings_tab == value %}aria-selected="true"{% endif %}>{{ label }}</a>{% endfor %}
-</aside>
-<div class="settings-content">
-<form id="settingsForm">
+<div class="set">
+    {% include "_settings_nav.html" %}
+    <div class="setmain">
+        {% call panel('general') %}
+        {% call section('General', '') %}
+        <div class="rows">
+            <div class="srow">
+                <div><strong>Theme</strong><span class="h">Auto follows the system. Kept in this browser.</span></div>
+                <div class="seg" role="radiogroup" aria-label="Theme">{% for value in ['auto', 'light', 'dark'] %}<label class="seg-opt"><input type="radio" name="theme" value="{{ value }}">{{ value|capitalize }}</label>{% endfor %}</div>
+            </div>
+            <div data-section="general"></div>
+        </div>
+        {% endcall %}
+        {% endcall %}
 
-<!-- Storage -->
-<section class="settings-section settings-panel{% if settings_tab != 'storage' %} settings-panel-inactive{% endif %}">
-    <header>
-        <h2>Storage</h2>
-    </header>
-    <p>Choose where downloaded audio, transcripts and temporary files are stored.</p>
-    <div id="storageFields" class="form-grid"></div>
-</section>
+        {% call panel('transcription') %}
+        {{ section('Transcription', 'Backend and defaults for episodes without a publisher or Pocket Casts transcript.', 'transcription') }}
+        {{ section('Workers', 'How much runs at the same time on this server.', 'workers') }}
+        {% endcall %}
 
-<!-- Transcription -->
-<section class="settings-section settings-panel{% if settings_tab != 'transcription' %} settings-panel-inactive{% endif %}">
-    <header>
-        <h2>Transcription</h2>
-    </header>
-    <p>Configure the transcription backend and processing defaults.</p>
-    <div id="transcriptionFields" class="form-grid"></div>
-</section>
-
-<section class="settings-section settings-panel{% if settings_tab != 'models' %} settings-panel-inactive{% endif %}">
-    <header class="sec-head"><div><h2>Models</h2><p class="muted">Manage the models offered to local and remote transcription workers.</p></div><button type="button" class="btn btn-ghost" onclick="resetModels()">Reset Models</button></header>
-    <details class="disclose">
-        <summary class="kick">Available Models</summary>
-        <table class="table" id="modelsTable">
-            <thead>
-                <tr>
-                    <th>Model ID</th>
-                    <th>Backend</th>
-                    <th>Description</th>
-                    <th>Size</th>
-                    <th>Actions</th>
-                </tr>
-            </thead>
-            <tbody>
-                <!-- Populated by JavaScript -->
-            </tbody>
+        {% call panel('models') %}
+        {% call section('Models', 'What the server and the nodes can be set to.') %}
+        <table class="t" id="modelsTable">
+            <thead><tr><th scope="col" style="width: 50%">Model</th><th scope="col">Backend</th><th scope="col">Size</th><th scope="col">Action</th></tr></thead>
+            <tbody></tbody>
         </table>
-    </details>
+        <details class="disclose">
+            <summary>Add a model</summary>
+            <form id="modelForm">
+                <div class="formgrid">
+                    <div class="field"><label for="newModelId">Model ID</label><input class="input" id="newModelId" name="id" placeholder="distil-large-v3" required></div>
+                    <div class="field"><label for="newModelBackend">Backend</label><select class="select" id="newModelBackend" name="backend"><option value="both">both</option><option value="faster-whisper">faster-whisper</option><option value="mlx">mlx</option></select></div>
+                    <div class="field"><label for="newModelHfRepo">Hugging Face repo, for mlx</label><input class="input" id="newModelHfRepo" name="hf_repo" placeholder="mlx-community/whisper-…"></div>
+                    <div class="field"><label for="newModelSize">Size in MB, optional</label><input class="input" type="number" min="1" id="newModelSize" name="size_mb"></div>
+                    <div class="field"><label for="newModelDesc">Description, optional</label><input class="input" id="newModelDesc" name="description"></div>
+                </div>
+                <div class="actions"><button class="btn btn-primary">Add model</button></div>
+            </form>
+        </details>
+        <div class="disclose"><button type="button" class="linkbtn" id="resetModels">Reset to the default models</button></div>
+        {% endcall %}
+        {% endcall %}
 
-    <details class="disclose">
-        <summary class="kick">Add Custom Model</summary>
-        <div>
-            <div class="form-grid">
-                <label>
-                    Model ID
-                    <input class="input" type="text" id="newModelId" placeholder="e.g., distil-large-v3">
-                </label>
-                <label>
-                    Backend
-                    <select class="select" id="newModelBackend">
-                        <option value="both">both</option>
-                        <option value="faster-whisper">faster-whisper</option>
-                        <option value="mlx">mlx</option>
-                    </select>
-                </label>
-            </div>
-            <div class="form-grid">
-                <label>
-                    HuggingFace Repo (for mlx)
-                    <input class="input" type="text" id="newModelHfRepo" placeholder="e.g., mlx-community/whisper-...">
-                </label>
-                <label>
-                    Size (MB)
-                    <input class="input" type="number" id="newModelSize" placeholder="optional">
-                </label>
-            </div>
-            <label>
-                Description
-                <input class="input" type="text" id="newModelDesc" placeholder="optional">
-            </label>
-            <button class="btn btn-primary" type="button" onclick="addModel()">Add Model</button>
-        </div>
-    </details>
-</section>
+        {% call panel('nodes') %}
+        {% call section('Nodes', 'Other machines that take transcription jobs.', 'distributed') %}
+        <table class="t" id="nodesTable">
+            <thead><tr><th scope="col" style="width: 28%">Node</th><th scope="col">Model</th><th scope="col">Last heartbeat</th><th scope="col">State</th><th scope="col" style="width: 22%">Action</th></tr></thead>
+            <tbody></tbody>
+        </table>
+        <details class="disclose">
+            <summary>Add a node by hand</summary>
+            <form id="nodeForm">
+                <div class="formgrid">
+                    <div class="field"><label for="newNodeName">Name</label><input class="input" id="newNodeName" name="name" placeholder="mac-studio" required></div>
+                    <div class="field"><label for="newNodeUrl">URL</label><input class="input" id="newNodeUrl" name="url" placeholder="http://192.168.1.100:8001" required></div>
+                    <div class="field"><label for="newNodeModel">Whisper model, optional</label><input class="input" id="newNodeModel" name="whisper_model" placeholder="large-v3-turbo"></div>
+                    <div class="field"><label for="newNodePriority">Priority</label><input class="input" type="number" id="newNodePriority" name="priority" value="10" min="1" max="100"></div>
+                </div>
+                <div class="actions"><button class="btn btn-primary">Add node</button></div>
+            </form>
+        </details>
+        {% endcall %}
+        {% endcall %}
 
-<!-- Workers -->
-<section class="settings-section settings-panel{% if settings_tab != 'transcription' %} settings-panel-inactive{% endif %}">
-    <header>
-        <h2>Workers</h2>
-    </header>
-    <p>Set concurrency limits and thresholds for local pipeline workers.</p>
-    <div id="workersFields" class="form-grid"></div>
-</section>
+        <div class="hide-d setsec"><h2>RunPod</h2><p>GPU pods on demand. <a href="/admin/runpod">Open RunPod</a></p></div>
 
-<!-- Notifications -->
-<section class="settings-section settings-panel{% if settings_tab != 'feeds' %} settings-panel-inactive{% endif %}">
-    <header>
-        <h2>Feeds</h2>
-        <button type="button" class="btn btn-ghost" onclick="testNotification()">Test</button>
-    </header>
-    <p>Configure feed-related notifications and polling preferences.</p>
-    <div id="notificationsFields"></div>
-</section>
+        {% call panel('feeds') %}
+        {% call section('Notifications', 'What cast2md reports through ntfy.', 'notifications') %}
+        <div class="disclose"><button type="button" class="btn" id="testNotification">Send a test</button></div>
+        {% endcall %}
+        {% endcall %}
 
-<!-- Distributed Transcription -->
-<section class="settings-section settings-panel{% if settings_tab != 'nodes' %} settings-panel-inactive{% endif %}">
-    <header>
-        <h2>Nodes</h2>
-    </header>
-    <p>Connect and monitor machines that accept remote transcription jobs.</p>
-    <div id="distributedFields"></div>
-
-    <table class="table" id="nodesTable">
-        <thead>
-            <tr>
-                <th>Name</th>
-                <th>Status</th>
-                <th>Model</th>
-                <th>Last Heartbeat</th>
-                <th>Actions</th>
-            </tr>
-        </thead>
-        <tbody>
-            <!-- Populated by JavaScript -->
-        </tbody>
-    </table>
-
-    <details class="disclose">
-        <summary class="kick">Add Node Manually</summary>
-        <div>
-            <div class="form-grid">
-                <label>
-                    Name
-                    <input class="input" type="text" id="newNodeName" placeholder="e.g., M4 MacBook Pro">
-                </label>
-                <label>
-                    URL
-                    <input class="input" type="text" id="newNodeUrl" placeholder="e.g., http://192.168.1.100:8001">
-                </label>
-            </div>
-            <div class="form-grid">
-                <label>
-                    Whisper Model (optional)
-                    <input class="input" type="text" id="newNodeModel" placeholder="e.g., large-v3-turbo">
-                </label>
-                <label>
-                    Priority
-                    <input class="input" type="number" id="newNodePriority" value="10" min="1" max="100">
-                </label>
-            </div>
-            <button class="btn btn-primary" type="button" onclick="addNode()">Add Node</button>
-        </div>
-    </details>
-</section>
-
-<!-- General -->
-<section class="settings-section settings-panel{% if settings_tab != 'general' %} settings-panel-inactive{% endif %}">
-    <header>
-        <h2>General</h2>
-    </header>
-    <p>Choose interface preferences and general service defaults.</p>
-    <div class="set-row">
-        <div class="kick">Theme</div>
-        <div class="val">
-            <div class="seg" role="radiogroup" aria-label="Theme">
-                {% for value in ['auto', 'light', 'dark'] %}<label class="seg-opt"><input type="radio" name="theme" value="{{ value }}">{{ value }}</label>{% endfor %}
-            </div>
-        </div>
+        {% call panel('storage') %}
+        {{ section('Storage', 'Where audio, transcripts and temporary files are kept.', 'storage') }}
+        {% endcall %}
     </div>
-    <div id="generalFields" class="form-grid"></div>
-</section>
-
-</form>
-
-<!-- Current Values (reference) -->
-<section class="settings-section settings-panel{% if settings_tab != 'general' %} settings-panel-inactive{% endif %}">
-    <header>
-        <h3>Current Values</h3>
-    </header>
-    <table class="table" id="currentSettings">
-        <thead>
-            <tr>
-                <th>Setting</th>
-                <th>Value</th>
-                <th>Source</th>
-                <th>Actions</th>
-            </tr>
-        </thead>
-        <tbody>
-            <!-- Populated by JavaScript -->
-        </tbody>
-    </table>
-</section>
-</div>
 </div>
 {% endblock %}
 
 {% block scripts %}
-<script>
-let currentSettings = {};
-
-// Map settings to their sections
-const settingSections = {
-    'storage_path': 'storage',
-    'temp_download_path': 'storage',
-    'whisper_model': 'transcription',
-    'whisper_backend': 'transcription',
-    'max_concurrent_downloads': 'workers',
-    'max_transcript_download_workers': 'workers',
-    'stuck_threshold_minutes': 'workers',
-    'transcript_unavailable_age_days': 'workers',
-    'ntfy_enabled': 'notifications',
-    'ntfy_url': 'notifications',
-    'ntfy_topic': 'notifications',
-    'distributed_transcription_enabled': 'distributed',
-    'node_heartbeat_timeout_seconds': 'distributed',
-    'remote_job_timeout_minutes': 'distributed',
-    'itunes_country': 'general',
+<script type="module">
+// The section a setting appears in; one that is missing here goes to "general".
+const SECTIONS = {
+    storage_path: 'storage',
+    temp_download_path: 'storage',
+    whisper_model: 'transcription',
+    whisper_backend: 'transcription',
+    server_transcription_always: 'transcription',
+    max_concurrent_downloads: 'workers',
+    max_transcript_download_workers: 'workers',
+    stuck_threshold_minutes: 'workers',
+    transcript_unavailable_age_days: 'workers',
+    ntfy_enabled: 'notifications',
+    ntfy_url: 'notifications',
+    ntfy_topic: 'notifications',
+    distributed_transcription_enabled: 'distributed',
+    node_heartbeat_timeout_seconds: 'distributed',
+    remote_job_timeout_minutes: 'distributed',
 };
 
-const sectionContainers = {
-    'storage': 'storageFields',
-    'transcription': 'transcriptionFields',
-    'workers': 'workersFields',
-    'notifications': 'notificationsFields',
-    'distributed': 'distributedFields',
-    'general': 'generalFields',
-};
+let settings = {};
+
+// ── Settings ──
+
+function control(key, info) {
+    const attributes = `id="${key}" data-setting="${key}" aria-describedby="${key}-hint"${info.env_override ? ' disabled' : ''}`;
+    const value = escapeHtml(info.value);
+    if (info.type === 'bool') {
+        const checked = ['true', '1'].includes(String(info.value)) ? ' checked' : '';
+        return `<input type="checkbox" class="switch" role="switch" ${attributes}${checked}>`;
+    }
+    if (info.type === 'select') {
+        const options = info.options.map((option) =>
+            `<option${option === info.value ? ' selected' : ''}>${escapeHtml(option)}</option>`).join('');
+        return `<select class="select" ${attributes}>${options}</select>`;
+    }
+    if (info.type === 'int') {
+        return `<input type="number" class="input" ${attributes} min="${info.min ?? ''}" max="${info.max ?? ''}" value="${value}">`;
+    }
+    return `<input type="text" class="input" ${attributes} value="${value}">`;
+}
+
+function settingRow(key, info) {
+    let origin = '';
+    if (info.env_override) origin = 'Set by an environment variable.';
+    else if (info.db_value !== null && info.db_value !== undefined) {
+        origin = `Changed here. <button type="button" class="linkbtn" data-reset="${key}">Reset</button>`;
+    } else if (info.source === 'env_file') origin = 'Set in the .env file.';
+    return `
+        <div class="srow">
+            <div><label for="${key}"><strong>${escapeHtml(info.label)}</strong></label><span class="h" id="${key}-hint">${escapeHtml(info.description)}</span>${origin ? `<span class="h">${origin}</span>` : ''}</div>
+            ${control(key, info)}
+        </div>`;
+}
 
 async function loadSettings() {
     try {
-        const response = await fetch('/api/settings');
-        const data = await response.json();
-        currentSettings = data.settings;
-
-        // Clear all section containers
-        Object.values(sectionContainers).forEach(id => {
-            document.getElementById(id).innerHTML = '';
-        });
-
-        // Group settings by section (skip runpod_ settings - managed on RunPod page)
-        const sections = {};
-        for (const [key, info] of Object.entries(currentSettings)) {
-            if (key.startsWith('runpod_')) continue;  // Skip RunPod settings
-            const section = settingSections[key] || 'general';
-            if (!sections[section]) sections[section] = [];
-            sections[section].push({ key, info });
-        }
-
-        // Render each section
-        for (const [section, settings] of Object.entries(sections)) {
-            const containerId = sectionContainers[section];
-            const container = document.getElementById(containerId);
-            if (!container) continue;
-
-            let html = '';
-            let needsGrid = section !== 'notifications' && section !== 'distributed';
-
-            settings.forEach(({ key, info }) => {
-                const isBool = info.type === 'bool';
-                const isChecked = info.value === true || info.value === 'true' || info.value === '1';
-                const locked = info.env_override;
-                const disabledAttr = locked ? 'disabled' : '';
-                const envHint = locked ? '<small>Set by environment variable</small>' : '';
-
-                let inputHtml = '';
-                if (info.type === 'int') {
-                    inputHtml = `<input class="input" type="number" name="${key}" id="${key}" min="${info.min || ''}" max="${info.max || ''}" value="${info.value}" ${disabledAttr}>`;
-                } else if (info.type === 'select') {
-                    const options = info.options.map(opt =>
-                        `<option value="${opt}" ${info.value === opt ? 'selected' : ''}>${opt}</option>`
-                    ).join('');
-                    inputHtml = `<select class="select" name="${key}" id="${key}" ${disabledAttr}>${options}</select>`;
-                } else if (info.type === 'bool') {
-                    inputHtml = `<input class="input" type="checkbox" name="${key}" id="${key}" value="true" ${isChecked ? 'checked' : ''} role="switch" ${disabledAttr}>`;
-                } else {
-                    inputHtml = `<input class="input" type="text" name="${key}" id="${key}" value="${info.value || ''}" ${disabledAttr}>`;
-                }
-
-                if (isBool) {
-                    html += `
-                        <label>
-                            ${inputHtml} ${info.label}
-                        </label>
-                        <small>${info.description}</small>
-                        ${envHint}
-                    `;
-                } else {
-                    html += `
-                        <label>
-                            ${info.label}
-                            ${inputHtml}
-                            <small>${info.description}</small>
-                            ${envHint}
-                        </label>
-                    `;
-                }
-            });
-
-            container.innerHTML = html;
-        }
-
-        // Populate current values table (skip runpod_ settings)
-        const tbody = document.querySelector('#currentSettings tbody');
-        tbody.innerHTML = '';
-
-        for (const [key, info] of Object.entries(currentSettings)) {
-            if (key.startsWith('runpod_')) continue;  // Skip RunPod settings
-            const row = document.createElement('tr');
-
-            let sourceClass = 'status-queued';
-            if (info.source === 'database') sourceClass = 'status-done';
-            else if (info.source === 'env_file') sourceClass = 'status-running';
-
-            const hasDbValue = info.db_value !== null && info.db_value !== undefined;
-
-            row.innerHTML = `
-                <td>
-                    <strong>${info.label}</strong><br>
-                    <small>${info.description}</small>
-                </td>
-                <td><code>${info.value}</code></td>
-                <td><span class="status ${sourceClass}">${info.source}</span></td>
-                <td>
-                    ${hasDbValue ? `<button type="button" class="btn btn-ghost" onclick="resetSetting('${key}')">Reset</button>` : ''}
-                </td>
-            `;
-            tbody.appendChild(row);
-        }
+        settings = (await api('GET', '/api/settings')).settings;
     } catch (error) {
-        showError('Error loading settings: ' + error.message);
+        return showError(`The settings could not be loaded: ${error.message}`);
     }
+    const rows = {};
+    for (const [key, info] of Object.entries(settings)) {
+        if (key.startsWith('runpod_')) continue; // on the RunPod page
+        const section = SECTIONS[key] || 'general';
+        rows[section] = (rows[section] || '') + settingRow(key, info);
+    }
+    document.querySelectorAll('[data-section]').forEach((container) => {
+        container.innerHTML = rows[container.dataset.section] || '';
+    });
 }
 
-document.getElementById('settingsForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-
-    const formData = new FormData(e.target);
-    const settings = {};
-
-    for (const [key, info] of Object.entries(currentSettings)) {
-        if (info.type === 'bool') {
-            settings[key] = formData.has(key) ? 'true' : 'false';
-        } else {
-            const value = formData.get(key);
-            if (value !== null) {
-                settings[key] = value;
-            }
-        }
+document.getElementById('saveSettings').addEventListener('click', async () => {
+    // Only what was changed here: a value that is stored in the database no
+    // longer follows its default, and one of a RunPod setting, which this page
+    // does not show, would be overwritten.
+    const values = {};
+    const fields = [...document.querySelectorAll('[data-setting]:not(:disabled)')];
+    const invalid = fields.find((field) => !field.checkValidity());
+    if (invalid) {
+        showPanel(invalid.closest('[data-panel]').dataset.panel);
+        return invalid.reportValidity();
     }
-
+    for (const field of fields) {
+        const value = field.type === 'checkbox' ? String(field.checked) : field.value;
+        const changed = field.type === 'checkbox' ? field.checked !== field.defaultChecked
+            : field.tagName === 'SELECT' ? value !== String(settings[field.dataset.setting].value)
+            : value !== field.defaultValue;
+        if (changed) values[field.dataset.setting] = value;
+    }
+    if (!Object.keys(values).length) return showInfo('Nothing has changed.');
     try {
-        const response = await fetch('/api/settings', {
-            method: 'PUT',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({settings})
-        });
-        const data = await response.json();
-
-        if (response.ok) {
-            showSuccess(data.message);
-            loadSettings();
-        } else {
-            showError(data.detail);
-        }
+        showSuccess((await api('PUT', '/api/settings', {settings: values})).message);
+        loadSettings();
     } catch (error) {
-        showError('Error saving settings: ' + error.message);
+        showError(error.message);
     }
 });
 
-async function resetSetting(key) {
-    if (!await showConfirm(`Reset '${currentSettings[key]?.label || key}' to default?`, 'Reset Setting')) return;
-
+/** Send a request, show its message and load the lists again. */
+async function change(method, url, body, reload = [loadSettings]) {
     try {
-        const response = await fetch(`/api/settings/${key}`, {method: 'DELETE'});
-        const data = await response.json();
-
-        if (response.ok) {
-            showSuccess(data.message);
-            loadSettings();
-        } else {
-            showError(data.detail);
-        }
+        const data = await api(method, url, body);
+        if (data.message) showSuccess(data.message);
+        reload.forEach((load) => load());
+        return data;
     } catch (error) {
         showError(error.message);
+        return null;
     }
 }
 
-async function resetAllSettings() {
-    if (!await showConfirm('Reset all settings to defaults?', 'Reset All Settings')) return;
-
-    try {
-        const response = await fetch('/api/settings', {method: 'DELETE'});
-        const data = await response.json();
-
-        if (response.ok) {
-            showSuccess(data.message);
-            loadSettings();
-        } else {
-            showError(data.detail);
-        }
-    } catch (error) {
-        showError(error.message);
+document.getElementById('resetAll').addEventListener('click', async () => {
+    if (await showConfirm('Removes every value changed here, the RunPod ones included. Environment variables and the .env file stay.', 'Reset all settings?', 'Reset all', true)) {
+        change('DELETE', '/api/settings');
     }
-}
+});
 
-async function testNotification() {
-    try {
-        const response = await fetch('/api/settings/notifications/test', {method: 'POST'});
-        const data = await response.json();
-        showInfo(data.message);
-    } catch (error) {
-        showError(error.message);
+document.querySelector('.setmain').addEventListener('click', async (event) => {
+    const {reset, deleteModel, testNode, deleteNode} = event.target.dataset;
+    if (reset && await showConfirm(`“${settings[reset].label}” goes back to its default.`, 'Reset this setting?', 'Reset')) {
+        change('DELETE', `/api/settings/${reset}`);
     }
-}
+    if (deleteModel && await showConfirm(`“${deleteModel}” is no longer offered.`, 'Delete this model?', 'Delete', true)) {
+        change('DELETE', `/api/settings/models/${deleteModel}`, undefined, [loadModels, loadSettings]);
+    }
+    if (deleteNode && await showConfirm('The machine can register again.', 'Delete this node?', 'Delete', true)) {
+        change('DELETE', `/api/nodes/${deleteNode}`, undefined, [loadNodes]);
+    }
+    if (testNode) change('POST', `/api/nodes/${testNode}/test`, undefined, []);
+});
 
-// Models management
+document.getElementById('testNotification').addEventListener('click', () => {
+    change('POST', '/api/settings/notifications/test', undefined, []);
+});
+
+// ── Models ──
+
 async function loadModels() {
+    const body = document.querySelector('#modelsTable tbody');
     try {
-        const response = await fetch('/api/settings/models');
-        const data = await response.json();
-
-        const tbody = document.querySelector('#modelsTable tbody');
-        tbody.innerHTML = '';
-
-        for (const model of data.models) {
-            const row = document.createElement('tr');
-            row.innerHTML = `
-                <td><code>${model.id}</code></td>
-                <td>${model.backend}</td>
-                <td>${model.description || '-'}</td>
-                <td>${model.size_mb ? model.size_mb + ' MB' : '-'}</td>
-                <td>
-                    <button type="button" class="btn btn-ghost"
-                            onclick="deleteModel('${model.id}')">Delete</button>
-                </td>
-            `;
-            tbody.appendChild(row);
-        }
+        const {models} = await api('GET', '/api/settings/models');
+        body.innerHTML = models.map((model) => `
+            <tr>
+                <th scope="row"><span class="tt">${escapeHtml(model.id)}</span>${model.description ? `<span class="two">${escapeHtml(model.description)}</span>` : ''}</th>
+                <td data-label="Backend">${escapeHtml(model.backend)}</td>
+                <td data-label="Size"><span class="mono">${model.size_mb ? `${model.size_mb.toLocaleString('en')} MB` : '–'}</span></td>
+                <td><button type="button" class="btn" data-delete-model="${escapeHtml(model.id)}">Delete</button></td>
+            </tr>`).join('') || '<tr><td colspan="4">No model.</td></tr>';
     } catch (error) {
-        console.error('Error loading models:', error);
+        showError(`The models could not be loaded: ${error.message}`);
     }
 }
 
-async function addModel() {
-    const model = {
-        id: document.getElementById('newModelId').value,
-        backend: document.getElementById('newModelBackend').value,
-        hf_repo: document.getElementById('newModelHfRepo').value || null,
-        description: document.getElementById('newModelDesc').value || null,
-        size_mb: document.getElementById('newModelSize').value ? parseInt(document.getElementById('newModelSize').value) : null,
-    };
+document.getElementById('modelForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const form = event.target;
+    const model = Object.fromEntries(new FormData(form));
+    const added = await change('POST', '/api/settings/models', {
+        id: model.id,
+        backend: model.backend,
+        hf_repo: model.hf_repo || null,
+        description: model.description || null,
+        size_mb: model.size_mb ? Number(model.size_mb) : null,
+    }, [loadModels, loadSettings]);
+    if (added) form.reset();
+});
 
-    if (!model.id) {
-        showError('Model ID is required');
-        return;
+document.getElementById('resetModels').addEventListener('click', async () => {
+    if (await showConfirm('Removes every model that was added here.', 'Reset the models?', 'Reset', true)) {
+        change('POST', '/api/settings/models/reset', undefined, [loadModels, loadSettings]);
     }
+});
 
-    try {
-        const response = await fetch('/api/settings/models', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify(model)
-        });
-        const data = await response.json();
+// ── Nodes ──
 
-        if (response.ok) {
-            showSuccess(data.message);
-            document.getElementById('newModelId').value = '';
-            document.getElementById('newModelHfRepo').value = '';
-            document.getElementById('newModelDesc').value = '';
-            document.getElementById('newModelSize').value = '';
-            loadModels();
-            loadSettings();
-        } else {
-            showError(data.detail);
-        }
-    } catch (error) {
-        showError(error.message);
-    }
-}
-
-async function deleteModel(modelId) {
-    if (!await showConfirm(`Delete model '${modelId}'?`, 'Delete Model', 'Delete')) return;
-
-    try {
-        const response = await fetch(`/api/settings/models/${modelId}`, {method: 'DELETE'});
-        const data = await response.json();
-
-        if (response.ok) {
-            showSuccess(data.message);
-            loadModels();
-            loadSettings();
-        } else {
-            showError(data.detail);
-        }
-    } catch (error) {
-        showError(error.message);
-    }
-}
-
-async function resetModels() {
-    if (!await showConfirm('Reset to default models? This will remove all custom models.', 'Reset Models')) return;
-
-    try {
-        const response = await fetch('/api/settings/models/reset', {method: 'POST'});
-        const data = await response.json();
-
-        if (response.ok) {
-            showSuccess(data.message);
-            loadModels();
-            loadSettings();
-        } else {
-            showError(data.detail);
-        }
-    } catch (error) {
-        showError(error.message);
-    }
-}
-
-// Nodes management
 async function loadNodes() {
+    const body = document.querySelector('#nodesTable tbody');
     try {
-        const response = await fetch('/api/nodes');
-        const data = await response.json();
-
-        const tbody = document.querySelector('#nodesTable tbody');
-        tbody.innerHTML = '';
-
-        if (data.nodes.length === 0) {
-            const row = document.createElement('tr');
-            row.innerHTML = '<td colspan="5">No nodes registered</td>';
-            tbody.appendChild(row);
-            return;
-        }
-
-        for (const node of data.nodes) {
-            const row = document.createElement('tr');
-            const lastHeartbeat = node.last_heartbeat
-                ? new Date(node.last_heartbeat).toLocaleString()
-                : 'Never';
-
-            let statusClass = 'status-queued';
-            if (node.status === 'online') statusClass = 'status-done';
-            else if (node.status === 'busy') statusClass = 'status-running';
-            else if (node.status === 'offline') statusClass = 'status-failed';
-
-            row.innerHTML = `
-                <td><strong>${node.name}</strong><br><small><code>${node.id.slice(0, 8)}...</code></small></td>
-                <td><span class="status ${statusClass}">${node.status}</span></td>
-                <td>${node.whisper_model || '-'}</td>
-                <td>${lastHeartbeat}</td>
-                <td>
-                    <button type="button" class="btn btn-ghost"
-                            onclick="testNode('${node.id}')">Test</button>
-                    <button type="button" class="btn btn-ghost"
-                            onclick="deleteNode('${node.id}')">Delete</button>
-                </td>
-            `;
-            tbody.appendChild(row);
-        }
+        const {nodes} = await api('GET', '/api/nodes');
+        body.innerHTML = nodes.map((node) => `
+            <tr>
+                <th scope="row"><span class="tt"><span class="wdot${node.status === 'offline' ? ' is-off' : ''}"></span>${escapeHtml(node.name)}</span><span class="two mono">${escapeHtml(node.id.slice(0, 8))}</span></th>
+                <td data-label="Model">${escapeHtml(node.whisper_model || '–')}</td>
+                <td data-label="Last heartbeat"><span class="mono">${node.last_heartbeat ? new Date(node.last_heartbeat).toLocaleString() : 'never'}</span></td>
+                <td data-label="State">${escapeHtml(node.status)}</td>
+                <td><div class="actions"><button type="button" class="btn" data-test-node="${escapeHtml(node.id)}">Test</button><button type="button" class="btn" data-delete-node="${escapeHtml(node.id)}">Delete</button></div></td>
+            </tr>`).join('') || '<tr><td colspan="5">No node is registered.</td></tr>';
     } catch (error) {
-        console.error('Error loading nodes:', error);
+        showError(`The nodes could not be loaded: ${error.message}`);
     }
 }
 
-async function addNode() {
-    const node = {
-        name: document.getElementById('newNodeName').value,
-        url: document.getElementById('newNodeUrl').value,
-        whisper_model: document.getElementById('newNodeModel').value || null,
-        priority: parseInt(document.getElementById('newNodePriority').value) || 10,
-    };
-
-    if (!node.name || !node.url) {
-        showError('Name and URL are required');
-        return;
-    }
-
+document.getElementById('nodeForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const form = event.target;
+    const node = Object.fromEntries(new FormData(form));
     try {
-        const response = await fetch('/api/nodes', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify(node)
+        const {api_key: apiKey} = await api('POST', '/api/nodes', {
+            name: node.name,
+            url: node.url,
+            whisper_model: node.whisper_model || null,
+            priority: Number(node.priority) || 10,
         });
-        const data = await response.json();
-
-        if (response.ok) {
-            showSuccess(`Node added! API Key: ${data.api_key} - Save this key, it won't be shown again.`);
-            document.getElementById('newNodeName').value = '';
-            document.getElementById('newNodeUrl').value = '';
-            document.getElementById('newNodeModel').value = '';
-            document.getElementById('newNodePriority').value = '10';
-            loadNodes();
-        } else {
-            showError(data.detail);
-        }
+        showToast(`Node added. Its API key, shown only this once: ${apiKey}`, 'success', {sticky: true});
+        form.reset();
+        loadNodes();
     } catch (error) {
         showError(error.message);
     }
+});
+
+// ── Sections ──
+//
+// Switching happens on the page, so a change that is not saved yet survives it.
+
+function showPanel(name) {
+    document.querySelectorAll('[data-panel]').forEach((panel) => { panel.dataset.active = String(panel.dataset.panel === name); });
+    document.querySelectorAll('.setnav a').forEach((link) => {
+        if (link.dataset.tab === name) link.setAttribute('aria-current', 'page');
+        else link.removeAttribute('aria-current');
+    });
+    history.replaceState(null, '', `?tab=${name}`);
 }
 
-async function testNode(nodeId) {
-    try {
-        const response = await fetch(`/api/nodes/${nodeId}/test`, {method: 'POST'});
-        const data = await response.json();
-        showInfo(data.message);
-    } catch (error) {
-        showError(error.message);
-    }
-}
+document.querySelector('.setnav').addEventListener('click', (event) => {
+    const name = event.target.dataset.tab;
+    if (!name || name === 'runpod' || event.metaKey || event.ctrlKey || event.shiftKey) return;
+    event.preventDefault();
+    showPanel(name);
+});
 
-async function deleteNode(nodeId) {
-    if (!await showConfirm('Delete this node?', 'Delete Node', 'Delete')) return;
-
-    try {
-        const response = await fetch(`/api/nodes/${nodeId}`, {method: 'DELETE'});
-        const data = await response.json();
-
-        if (response.ok) {
-            showSuccess(data.message);
-            loadNodes();
-        } else {
-            showError(data.detail);
-        }
-    } catch (error) {
-        showError(error.message);
-    }
-}
-
-// Load everything on page load
 loadSettings();
 loadModels();
 loadNodes();

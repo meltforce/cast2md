@@ -1,68 +1,89 @@
-{% extends "admin_base.html" %}
+{% extends "base.html" %}
+{% from "_icons.html" import icon %}
+{% from "_macros.html" import open_count, pipeline, working_list %}
 
-{% block title %}Status - Admin - cast2md{% endblock %}
+{% block title %}Status - cast2md{% endblock %}
 
-{% block admin_content %}
-<header class="page-head"><div><div class="kick">Admin</div><h1>Status</h1></div></header>
+{% block content %}
+<header class="phead">
+    <div><div class="label is-accent">System</div><h1>Status</h1></div>
+    <div class="phead-status">
+        {% if queue_status.running %}<span>Workers running</span>{% else %}<span class="is-alert">{{ icon('warn', 15) }}Workers stopped</span>{% endif %}
+        {% if app_version %}<a class="is-mono" href="https://github.com/meltforce/cast2md/releases/tag/{{ app_version }}" target="_blank" rel="noopener">v{{ app_version }}</a>{% endif %}
+    </div>
+</header>
 
-<section class="hero" aria-label="System statistics">
-    <div><div class="kick">Feeds</div><div class="value">{{ feed_count }}</div></div>
-    <div><div class="kick">Queued</div><div class="value">{{ queue_status.download_queue.queued + queue_status.transcribe_queue.queued + queue_status.transcript_download_queue.queued }}</div></div>
-    <div><div class="kick">Running</div><div class="value">{{ queue_status.download_queue.running + queue_status.transcribe_queue.running + queue_status.transcript_download_queue.running }}</div></div>
-    <div><div class="kick">Completed</div><div class="value">{{ status_counts.get('completed', 0) }}</div></div>
-</section>
+<div class="cols">
+    <div class="main">
+        <section class="block">
+            <h2 class="rule-label">Pipeline</h2>
+            <dl class="figures is-wide">
+                <div><dt>Transcribed</dt><dd>{{ '{:,}'.format(status_counts.get('completed', 0)) }}</dd></div>
+                <div><dt>Running</dt><dd>{{ '{:,}'.format(status_counts.get('downloading', 0) + status_counts.get('transcribing', 0)) }}</dd></div>
+                <div><dt>Open</dt><dd>{{ '{:,}'.format(open_count(status_counts)|int) }}</dd></div>
+                <div><dt>Failed</dt><dd>{{ '{:,}'.format(status_counts.get('failed', 0)) }}</dd></div>
+            </dl>
+            {{ pipeline(status_counts) }}
+        </section>
 
-<section class="section">
-    <div class="sec-head"><div><div class="kick">Transcription</div><h2>Workers</h2></div></div>
-    <div class="table-wrap">
-        <table class="table mobile-stack-table worker-table">
-            <thead><tr><th>Worker</th><th>State</th><th>Current job</th><th>Progress</th></tr></thead>
-            <tbody>
-                {% set server = worker_groups.transcription.server %}
-                <tr>
-                    <td>Server</td>
-                    <td><span class="worker-state {{ 'busy' if server.status == 'busy' else 'offline' if server.status in ['offline', 'stopped'] else '' }}">{{ server.status }}</span></td>
-                    <td>{% if server.episode %}<a href="/episodes/{{ server.episode.id }}">{{ server.episode.title }}</a>{% else %}<span class="muted">—</span>{% endif %}</td>
-                    <td>{% if server.progress is not none %}<progress value="{{ server.progress }}" max="100"></progress> <span class="num compact">{{ server.progress }}%</span>{% else %}<span class="muted">—</span>{% endif %}</td>
-                </tr>
-                {% for node in worker_groups.transcription.nodes %}
-                <tr>
-                    <td>{{ node.name }}</td>
-                    <td><span class="worker-state {{ 'busy' if node.status == 'busy' else 'offline' if node.status in ['offline', 'stopped'] else 'stuck' if node.status == 'stuck' else '' }}">{{ node.status }}</span></td>
-                    <td>{% if node.episode %}<a href="/episodes/{{ node.episode.id }}">{{ node.episode.title }}</a>{% else %}<span class="muted">—</span>{% endif %}</td>
-                    <td>{% if node.progress is not none %}<progress value="{{ node.progress }}" max="100"></progress> <span class="num compact">{{ node.progress }}%</span>{% else %}<span class="muted">—</span>{% endif %}</td>
-                </tr>
+        <section class="block">
+            <h2 class="rule-label">Working now</h2>
+            {% if working_now %}{{ working_list(working_now) }}{% else %}<p class="muted">No transcription is running.</p>{% endif %}
+        </section>
+
+        <section class="block">
+            <h2 class="rule-label">Nodes</h2>
+            {% set nodes = workers|selectattr('is_node')|list %}
+            {% if nodes %}
+            <table class="t block">
+                <thead><tr><th scope="col" style="width: 32%">Node</th><th scope="col">Model</th><th scope="col">Last heartbeat</th><th scope="col" style="width: 15%">State</th></tr></thead>
+                <tbody>{% for node in nodes %}<tr>
+                    <th scope="row"><span class="tt"><span class="wdot{{ '' if node.online else ' is-off' }}"></span>{{ node.name }}</span></th>
+                    <td data-label="Model">{{ node.model }}</td>
+                    <td data-label="Last heartbeat"><span class="mono">{{ node.last_heartbeat|timeago or 'never' }}</span></td>
+                    <td data-label="State">{{ node.state }}</td>
+                </tr>{% endfor %}</tbody>
+            </table>
+            {% elif queue_status.distributed_enabled %}<p class="muted">No node is registered. <a href="/admin/settings?tab=nodes">Add one</a></p>
+            {% else %}<p class="muted">Remote transcription is off. <a href="/admin/settings?tab=nodes">Settings</a></p>{% endif %}
+        </section>
+    </div>
+
+    <aside class="rail">
+        <section>
+            <h2 class="label">Queues</h2>
+            <dl class="facts is-num">
+                {% for label, queue in [('Transcript download', queue_status.transcript_download_queue), ('Audio download', queue_status.download_queue), ('Transcription', queue_status.transcribe_queue), ('Embeddings', queue_status.embed_queue)] %}
+                <dt>{{ label }}</dt><dd>{% if queue.running %}{{ queue.running }} running, {% endif %}{{ '{:,}'.format(queue.queued) }}{% if queue.running %} waiting{% endif %}</dd>
                 {% endfor %}
-            </tbody>
-        </table>
-    </div>
-</section>
-
-<section class="section">
-    <div class="sec-head"><div><div class="kick">Pipeline</div><h2>Services</h2></div></div>
-    <div class="table-wrap">
-        <table class="table mobile-stack-table service-table">
-            <thead><tr><th>Service</th><th class="right">Queued</th><th class="right">Running</th><th class="right">Completed</th></tr></thead>
-            <tbody>
-                <tr><td>Audio download</td><td class="right num">{{ queue_status.download_queue.queued }}</td><td class="right num">{{ queue_status.download_queue.running }}</td><td class="right num">{{ queue_status.download_queue.completed }}</td></tr>
-                <tr><td>Transcript fetch</td><td class="right num">{{ queue_status.transcript_download_queue.queued }}</td><td class="right num">{{ queue_status.transcript_download_queue.running }}</td><td class="right num">{{ queue_status.transcript_download_queue.completed }}</td></tr>
-                <tr><td>Transcription</td><td class="right num">{{ queue_status.transcribe_queue.queued }}</td><td class="right num">{{ queue_status.transcribe_queue.running }}</td><td class="right num">{{ queue_status.transcribe_queue.completed }}</td></tr>
-                <tr><td>Search index</td><td class="right num">{{ search_stats.indexed_episodes - search_stats.embedded_episodes }}</td><td class="right num">—</td><td class="right num">{{ search_stats.embedded_episodes }}</td></tr>
-            </tbody>
-        </table>
-    </div>
-</section>
-
-<section class="section">
-    <div class="sec-head"><div><div class="kick">Throughput</div><h2>Performance</h2></div></div>
-    <div class="cluster meta num">Last hour {{ performance_stats.hour_throughput }}× · {{ performance_stats.hour_episodes }} episodes · Last 24h {{ performance_stats.day_throughput }}× · {{ performance_stats.day_episodes }} episodes</div>
-</section>
+            </dl>
+            <a class="more" href="/admin/queue">Open queue</a>
+        </section>
+        <section>
+            <h2 class="label">Throughput</h2>
+            <dl class="facts is-num">
+                <dt>Last hour</dt><dd>{{ performance_stats.hour_episodes }} episodes, {{ performance_stats.hour_throughput }}×</dd>
+                <dt>Last 24 hours</dt><dd>{{ performance_stats.day_episodes }} episodes, {{ performance_stats.day_throughput }}×</dd>
+            </dl>
+        </section>
+        <section>
+            <h2 class="label">Library</h2>
+            <dl class="facts is-num">
+                <dt>Feeds</dt><dd>{{ feed_count }}</dd>
+                <dt>Indexed episodes</dt><dd>{{ '{:,}'.format(search_stats.indexed_episodes) }}</dd>
+                <dt>With embeddings</dt><dd>{{ '{:,}'.format(search_stats.embedded_episodes) }}</dd>
+            </dl>
+        </section>
+        <section>
+            <h2 class="label">Manage</h2>
+            <a class="facet" href="/admin/settings"><span class="n">Settings</span></a>
+            <a class="facet" href="/admin/runpod"><span class="n">RunPod pods</span></a>
+            <a class="facet" href="/docs"><span class="n">API docs</span></a>
+        </section>
+    </aside>
+</div>
 {% endblock %}
 
 {% block scripts %}
-<script>
-{% if queue_status.download_queue.running or queue_status.transcribe_queue.running or queue_status.transcript_download_queue.running %}
-setTimeout(() => window.location.reload(), 10000);
-{% endif %}
-</script>
+{% if queue_status.download_queue.running or queue_status.transcribe_queue.running or queue_status.transcript_download_queue.running %}<script type="module">autoReload(10000);</script>{% endif %}
 {% endblock %}

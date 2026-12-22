@@ -103,7 +103,11 @@ class WhisperModelRepository:
         return cursor.rowcount
 
     def seed_defaults(self) -> int:
-        """Seed the default models if table is empty."""
+        """Seed the default models if table is empty.
+
+        The settings page asks for settings and models at the same time, so two
+        requests can find the table empty.
+        """
         cursor = execute(self.conn, "SELECT COUNT(*) FROM whisper_models")
         if cursor.fetchone()[0] > 0:
             return 0
@@ -147,6 +151,7 @@ class WhisperModelRepository:
                 """
                 INSERT INTO whisper_models (id, backend, hf_repo, description, size_mb, is_enabled, created_at)
                 VALUES (%s, %s, %s, %s, %s, TRUE, %s)
+                ON CONFLICT (id) DO NOTHING
                 """,
                 (model_id, backend, hf_repo, description, size_mb, now),
             )
@@ -260,6 +265,7 @@ class RunPodModelRepository:
                 """
                 INSERT INTO runpod_models (id, display_name, backend, is_enabled, sort_order, created_at)
                 VALUES (%s, %s, %s, TRUE, %s, %s)
+                ON CONFLICT (id) DO NOTHING
                 """,
                 (model_id, display_name, backend, idx * 10, now),
             )

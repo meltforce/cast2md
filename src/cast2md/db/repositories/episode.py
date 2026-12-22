@@ -625,50 +625,35 @@ class EpisodeRepository:
             counts.setdefault(feed_id, {})[status] = count
         return counts
 
-    def get_transcript_source_stats(self, feed_id: int) -> dict:
-        """Get statistics about transcript sources for a feed.
+    def count_by_transcript_source(self, feed_id: int | None = None) -> dict[str, int]:
+        """Count completed episodes by where their transcript came from.
+
+        Args:
+            feed_id: Restrict the count to one feed; None counts every feed.
 
         Returns:
-            Dict with counts for each transcript source type:
-            - podcast20: Episodes with transcript_url (Podcast 2.0 tags)
-            - pocketcasts: Episodes with pocketcasts_transcript_url (no Podcast 2.0)
-            - whisper_only: Episodes with neither (need Whisper transcription)
+            Counts keyed `publisher`, `pocketcasts` and `whisper`, without the
+            sources that supplied nothing. A row from before the source was
+            recorded counts as `whisper` if it names a model, else as `unknown`.
         """
-        # Count episodes with Podcast 2.0 transcript URLs
+        feed_condition = "AND feed_id = %s" if feed_id is not None else ""
         cursor = execute(
             self.conn,
-            "SELECT COUNT(*) FROM episode WHERE feed_id = %s AND transcript_url IS NOT NULL",
-            (feed_id,),
+            f"""
+            SELECT CASE
+                     WHEN transcript_source LIKE 'podcast2.0%%' THEN 'publisher'
+                     WHEN transcript_source IN ('pocketcasts', 'whisper') THEN transcript_source
+                     WHEN transcript_model IS NOT NULL THEN 'whisper'
+                     ELSE 'unknown'
+                   END AS source,
+                   COUNT(*)
+            FROM episode
+            WHERE status = %s {feed_condition}
+            GROUP BY 1
+            """,
+            (EpisodeStatus.COMPLETED.value, *([feed_id] if feed_id is not None else [])),
         )
-        podcast20_count = cursor.fetchone()[0]
-
-        # Count episodes with Pocket Casts transcripts (but no Podcast 2.0)
-        cursor = execute(
-            self.conn,
-            """SELECT COUNT(*) FROM episode
-               WHERE feed_id = %s
-                 AND transcript_url IS NULL
-                 AND pocketcasts_transcript_url IS NOT NULL""",
-            (feed_id,),
-        )
-        pocketcasts_count = cursor.fetchone()[0]
-
-        # Count episodes with neither
-        cursor = execute(
-            self.conn,
-            """SELECT COUNT(*) FROM episode
-               WHERE feed_id = %s
-                 AND transcript_url IS NULL
-                 AND pocketcasts_transcript_url IS NULL""",
-            (feed_id,),
-        )
-        whisper_only_count = cursor.fetchone()[0]
-
-        return {
-            "podcast20": podcast20_count,
-            "pocketcasts": pocketcasts_count,
-            "whisper_only": whisper_only_count,
-        }
+        return dict(cursor.fetchall())
 
     def search_by_feed(
         self,

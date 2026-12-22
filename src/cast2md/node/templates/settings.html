@@ -1,111 +1,63 @@
 {% extends "base.html" %}
 
-{% block title %}Settings - Transcriber Node{% endblock %}
+{% block title %}Settings - cast2md node{% endblock %}
 
 {% block content %}
-<header class="page-head"><div><div class="kick">{{ config.name if config else 'Unknown node' }}</div><h1>Settings</h1></div></header>
+<header class="phead">
+    <div><div class="label is-accent">{{ config.name }}</div><h1>Settings</h1></div>
+    <div class="actions"><button class="btn btn-primary" form="nodeSettings">Save</button></div>
+</header>
 
-<section class="section">
-    <div class="sec-head"><div><div class="kick">Appearance</div><h2>Theme</h2></div></div>
-    <div class="seg" role="radiogroup" aria-label="Theme">
-        {% for value in ['auto', 'light', 'dark'] %}<label class="seg-opt"><input type="radio" name="theme" value="{{ value }}">{{ value }}</label>{% endfor %}
-    </div>
-</section>
+<div class="cols">
+    <form class="main" id="nodeSettings" method="post" action="/settings">
+        <section class="setsec">
+            <h2>Transcription</h2>
+            <p>Takes effect when the node is started again.</p>
+            <div class="rows">
+                <div class="srow">
+                    <div><label for="whisper_model"><strong>Whisper model</strong></label></div>
+                    <select class="select" id="whisper_model" name="whisper_model">{% for value, label in whisper_models %}<option value="{{ value }}"{% if settings.whisper_model == value %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+                </div>
+                <div class="srow">
+                    <div><label for="whisper_backend"><strong>Whisper backend</strong></label></div>
+                    <select class="select" id="whisper_backend" name="whisper_backend">{% for value, label in whisper_backends %}<option value="{{ value }}"{% if settings.whisper_backend == value %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+                </div>
+            </div>
+        </section>
+        <section class="setsec">
+            <h2>Server</h2>
+            <div class="rows">
+                <div class="srow">
+                    <div><label for="server_url"><strong>Server URL</strong></label><span class="h">Where this node gets its jobs.</span></div>
+                    <input class="input" type="url" id="server_url" name="server_url" value="{{ config.server_url }}" required>
+                </div>
+            </div>
+        </section>
+        <section class="setsec">
+            <h2>Appearance</h2>
+            <div class="rows">
+                <div class="srow">
+                    <div><strong>Theme</strong><span class="h">Auto follows the system. Kept in this browser.</span></div>
+                    <div class="seg" role="radiogroup" aria-label="Theme">{% for value in ['auto', 'light', 'dark'] %}<label class="seg-opt"><input type="radio" name="theme" value="{{ value }}">{{ value|capitalize }}</label>{% endfor %}</div>
+                </div>
+            </div>
+        </section>
+    </form>
+    <aside class="rail">
+        <section>
+            <h2 class="label">Machine</h2>
+            <dl class="facts">
+                <dt>Platform</dt><dd>{{ system_info.platform }} ({{ system_info.machine }})</dd>
+                <dt>Processor</dt><dd>{{ system_info.processor }}</dd>
+                <dt>CPU cores</dt><dd>{{ system_info.cpu_count }}</dd>
+                {% if system_info.memory_gb %}<dt>Memory</dt><dd>{{ system_info.memory_gb }} GB</dd>{% endif %}
+                <dt>Node ID</dt><dd><code>{{ config.node_id }}</code></dd>
+            </dl>
+        </section>
+    </aside>
+</div>
+{% endblock %}
 
-{% if saved %}
-<section class="section">
-    <p>Settings saved. Restart the node worker to apply whisper changes.</p>
-</section>
-{% endif %}
-
-{% if not config %}
-<section class="section">
-    <header>
-        <h3>Not Configured</h3>
-    </header>
-    <p>This node is not registered with a server.</p>
-    <p>Run <code>cast2md node register --server &lt;server_url&gt; --name "Node Name"</code> to register.</p>
-</section>
-{% else %}
-
-<section class="section">
-    <header>
-        <h3>System Information</h3>
-    </header>
-    <table class="table">
-        <tbody>
-            <tr>
-                <td><strong>Platform</strong></td>
-                <td>{{ system_info.platform }} ({{ system_info.machine }})</td>
-            </tr>
-            <tr>
-                <td><strong>Processor</strong></td>
-                <td>{{ system_info.processor }}</td>
-            </tr>
-            <tr>
-                <td><strong>CPU Cores</strong></td>
-                <td>{{ system_info.cpu_count }}</td>
-            </tr>
-            {% if system_info.memory_gb %}
-            <tr>
-                <td><strong>Memory</strong></td>
-                <td>{{ system_info.memory_gb }} GB</td>
-            </tr>
-            {% endif %}
-        </tbody>
-    </table>
-</section>
-
-<form method="post" action="/settings">
-<section class="section">
-    <header>
-        <h3>Whisper Configuration</h3>
-    </header>
-    <div class="form-grid">
-        <label class="field">
-            Model
-            <select class="select" name="whisper_model">
-                {% for value, label in whisper_models %}
-                <option value="{{ value }}" {% if settings.whisper_model == value %}selected{% endif %}>{{ label }}</option>
-                {% endfor %}
-            </select>
-        </label>
-        <label class="field">
-            Backend
-            <select class="select" name="whisper_backend">
-                {% for value, label in whisper_backends %}
-                <option value="{{ value }}" {% if settings.whisper_backend == value %}selected{% endif %}>{{ label }}</option>
-                {% endfor %}
-            </select>
-        </label>
-    </div>
-    <small>Changes require a node restart to take effect.</small>
-</section>
-
-<section class="section">
-    <header>
-        <h3>Node Configuration</h3>
-    </header>
-    <label class="field">
-        Server URL
-        <input class="input" type="url" name="server_url" value="{{ config.server_url }}" required>
-    </label>
-    <table class="table">
-        <tbody>
-            <tr>
-                <td><strong>Node ID</strong></td>
-                <td><code>{{ config.node_id }}</code></td>
-            </tr>
-            <tr>
-                <td><strong>Name</strong></td>
-                <td>{{ config.name }}</td>
-            </tr>
-        </tbody>
-    </table>
-</section>
-
-<button class="btn btn-primary" type="submit">Save Settings</button>
-</form>
-
-{% endif %}
+{% block scripts %}
+{% if saved %}<script type="module">showSuccess('Settings saved. Start the node again to apply them.');</script>{% endif %}
 {% endblock %}

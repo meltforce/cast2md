@@ -11,6 +11,7 @@ from fastapi.templating import Jinja2Templates
 
 from cast2md.node.config import NodeConfig, load_config, save_config
 from cast2md.node.worker import TranscriberNodeWorker
+from cast2md.web.assets import STATIC_PATH, TEMPLATES_PATH, asset_version
 
 logger = logging.getLogger(__name__)
 
@@ -50,9 +51,10 @@ def create_app(worker: TranscriberNodeWorker | None = None) -> FastAPI:
         version="0.1.0",
     )
 
-    templates = Jinja2Templates(directory=str(templates_path))
-    static_path = Path(__file__).parent.parent / "static"
-    app.mount("/static", StaticFiles(directory=str(static_path)), name="static")
+    # Own templates first; icons and macros are the server's.
+    templates = Jinja2Templates(directory=[str(templates_path), str(TEMPLATES_PATH)])
+    templates.env.globals["asset_version"] = asset_version()
+    app.mount("/static", StaticFiles(directory=str(STATIC_PATH)), name="static")
 
     # Store worker reference
     app.state.worker = worker

@@ -11,8 +11,8 @@
  *
  * The mark is "c2" in Archivo 800, the page ground (#f3f2f2) on a full-bleed
  * accent field (#ec3013), with a rule bar beneath it on the same measure. Both
- * colours are the light-theme `--color-bg` and `--color-accent` of
- * static/homelab.css; vimmary and freereps carry the same treatment.
+ * colours belong to the icon and are not tokens of
+ * static/cast2md.css; vimmary and freereps carry the same treatment.
  *
  * The mark must stay LIGHTER than the field. iOS 18 derives the dark and tinted
  * home screen variants from this one file; with a dark mark on a mid field both

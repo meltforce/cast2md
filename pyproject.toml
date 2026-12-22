@@ -90,9 +90,11 @@ cast2md = [
     "templates/*.html",
     "node/templates/*.html",
     "static/*.css",
+    "static/*.js",
     "static/manifest.webmanifest",
     "static/app-icon/*.png",
     "static/fonts/*.woff2",
+    "static/fonts/*.txt",
 ]
 
 [tool.ruff]

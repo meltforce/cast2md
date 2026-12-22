@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% from "_macros.html" import cover, open_count, pipeline, source_list %}
+
+{% block title %}Feeds - cast2md{% endblock %}
+
+{% block content %}
+<header class="phead">
+    <div><div class="label is-accent">Subscriptions</div><h1>Feeds</h1></div>
+    <div class="phead-status">
+        {% if last_polled %}<span>Last polled {{ last_polled|timeago }}</span>{% endif %}
+        <span class="is-mono">{{ feeds|length }} feed{{ '' if feeds|length == 1 else 's' }}</span>
+    </div>
+</header>
+
+{% if feeds %}
+<div class="cols">
+    <div class="main">
+        <div class="toolbar">
+            <h2 class="label">Subscribed</h2>
+            <nav class="seg" aria-label="Sort">{% for value, label in [('recent', 'Recent'), ('name', 'Name'), ('episodes', 'Episodes')] %}<a class="seg-opt" href="?sort={{ value }}"{% if sort == value %} aria-current="true"{% endif %}>{{ label }}</a>{% endfor %}</nav>
+        </div>
+        {% for item in feeds %}
+        {% set failed = item.status_counts.get('failed', 0) %}
+        {% set open = open_count(item.status_counts)|int %}
+        <a class="show" href="/feeds/{{ item.feed.id }}">
+            {{ cover(item.feed.image_url) }}
+            <div class="show-body">
+                <h3>{{ item.feed.display_title }}</h3>
+                <div class="mono-meta">{% if item.feed.category_list %}{{ item.feed.category_list[0] }} · {% endif %}{% if item.feed.last_polled %}polled {{ item.feed.last_polled|timeago }}{% else %}never polled{% endif %}</div>
+                {% if item.feed.description %}<p>{{ item.feed.description|episode_excerpt(200) }}</p>{% endif %}
+            </div>
+            <div class="show-side">
+                <div class="top"><span><strong>{{ item.status_counts.get('completed', 0) }}</strong> of {{ item.episode_count }}</span><span>{% if failed %}{{ failed }} failed{% elif open %}{{ open }} open{% endif %}</span></div>
+                {{ pipeline(item.status_counts) }}
+            </div>
+        </a>
+        {% endfor %}
+    </div>
+    <aside class="rail">
+        <section>
+            <h2 class="label">Library</h2>
+            <dl class="figures">
+                <div><dt>Feeds</dt><dd>{{ feeds|length }}</dd></div>
+                <div><dt>Episodes</dt><dd>{{ '{:,}'.format(total_episodes) }}</dd></div>
+                <div><dt>Transcribed</dt><dd>{{ '{:,}'.format(status_counts.get('completed', 0)) }}</dd></div>
+                <div><dt>Open</dt><dd>{{ '{:,}'.format(open_count(status_counts)|int) }}</dd></div>
+            </dl>
+        </section>
+        {% if source_counts %}<section><h2 class="label">Where transcripts come from</h2>{{ source_list(source_counts) }}</section>{% endif %}
+    </aside>
+</div>
+{% else %}
+<section class="blank">
+    <div class="label">Library</div>
+    <h3>No feeds yet.</h3>
+    <p class="lede">Add a podcast by name, RSS URL or Apple Podcasts link. cast2md reads its episodes and fetches the transcripts that already exist.</p>
+    <div class="actions"><button type="button" class="btn btn-primary" data-dialog="addFeedDialog">Add feed</button></div>
+</section>
+{% endif %}
+{% endblock %}
