@@ -37,8 +37,6 @@ nodes or RunPod.
   `src/cast2md/fixtures.py` and keeps workers and scheduler off.
 - **The test suite empties its database.** It reads `TEST_DATABASE_URL` only;
   `scripts/test` provides one.
-- `init_db` sets a fresh database to version 10; migrations 11 and up run on
-  its second start.
 - RunPod pods install cast2md from GitHub (`services/pod_setup.py`,
   `deploy/afterburner/afterburner.py`), so the repo has to stay public.
 - **Release:** merge a PR that bumps `version` in `pyproject.toml`, then push

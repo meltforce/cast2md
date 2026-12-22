@@ -156,6 +156,39 @@ MIGRATIONS: list[dict] = [
 ]
 
 
+def _fail_duplicate_active_jobs(cursor: Any) -> None:
+    """Leave one active job per episode and type, so that migration 18 can
+    create its unique index.
+
+    A running job is kept before a queued one, then the oldest. The others stay
+    visible as failed.
+    """
+    cursor.execute(
+        """
+        UPDATE job_queue
+        SET status = 'failed', completed_at = NOW(), assigned_node_id = NULL, claimed_at = NULL,
+            error_message = 'Duplicate of another active job'
+        WHERE id IN (
+            SELECT id FROM (
+                SELECT id, ROW_NUMBER() OVER (
+                    PARTITION BY episode_id, job_type ORDER BY (status = 'running') DESC, id
+                ) AS position
+                FROM job_queue
+                WHERE status IN ('queued', 'running')
+            ) active
+            WHERE position > 1
+        )
+        """
+    )
+    if cursor.rowcount:
+        logger.warning(f"Marked {cursor.rowcount} duplicate active jobs as failed")
+
+
+# Work on the data that a migration needs before its SQL, by version. The SQL
+# of a released migration does not change (scripts/check_migrations.py).
+PREPARATIONS = {18: _fail_duplicate_active_jobs}
+
+
 def get_schema_version(conn: Any) -> int:
     """Get the current schema version from the database.
 
@@ -235,12 +268,13 @@ def run_migrations(conn: Any) -> int:
 
     current_version = get_schema_version(conn)
 
-    # If this is a fresh install, set version to 10
+    # A fresh install has the tables of schema.py, which is version 10; the
+    # migrations below add the rest.
     if current_version == 0:
         set_schema_version(conn, 10)
         conn.commit()
         logger.info("Initialized database schema at version 10")
-        return 0
+        current_version = 10
 
     migrations_applied = 0
 
@@ -252,6 +286,8 @@ def run_migrations(conn: Any) -> int:
         logger.info(f"Applying migration {version}: {migration['description']}")
 
         try:
+            if version in PREPARATIONS:
+                PREPARATIONS[version](cursor)
             for sql in migration["sql"]:
                 cursor.execute(sql)
 

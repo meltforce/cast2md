@@ -184,16 +184,18 @@ def init_db() -> None:
             logger.warning(f"Could not enable pgvector extension: {e}")
             conn.rollback()
 
-        # Create tables
+        # Create tables. Each statement is committed: a rollback would take
+        # the ones before it along.
         for statement in get_schema():
             try:
                 cursor.execute(statement)
+                conn.commit()
             except Exception as e:
-                logger.warning(f"Schema statement failed: {e}")
                 conn.rollback()
-                continue
-
-        conn.commit()
+                # Without pgvector everything but the semantic search works
+                if "segment_embeddings" not in statement:
+                    raise
+                logger.warning(f"Semantic search is unavailable: {e}")
 
         # Run migrations
         run_migrations(conn)
