@@ -3,6 +3,7 @@
 import logging
 import signal
 import sys
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -58,48 +59,25 @@ def reset_orphaned_jobs():
 def queue_missing_embeddings():
     """Queue embedding jobs for episodes that have transcripts but no embeddings.
 
-    Runs on startup to backfill embeddings for existing transcripts.
-    Uses low priority (10) so these don't interfere with normal operations.
+    Runs in a thread of its own after every start, so its duration does not
+    delay the server.
     """
     from cast2md.db.connection import get_db
-    from cast2md.db.models import EpisodeStatus, JobType
-    from cast2md.db.repository import EpisodeRepository, JobRepository
+    from cast2md.db.repository import JobRepository
     from cast2md.search.embeddings import is_embeddings_available
-    from cast2md.search.repository import TranscriptSearchRepository
 
-    # Check if embedding infrastructure is available
-    if not is_embeddings_available():
-        logger.info(
-            "Embeddings not available (sentence-transformers not installed), skipping backfill"
-        )
-        return
-
-    with get_db() as conn:
-        episode_repo = EpisodeRepository(conn)
-        job_repo = JobRepository(conn)
-        search_repo = TranscriptSearchRepository(conn)
-
-        # Get episodes with transcripts (use high limit to get all)
-        completed_episodes = episode_repo.get_by_status(EpisodeStatus.COMPLETED, limit=100000)
-
-        # Get episodes that already have embeddings
-        embedded_episode_ids = search_repo.get_embedded_episodes()
-
-        # Queue jobs for episodes without embeddings
-        queued = 0
-        for episode in completed_episodes:
-            if episode.id not in embedded_episode_ids and episode.transcript_path:
-                # Check if there's already a pending embed job
-                if not job_repo.has_pending_job(episode.id, JobType.EMBED):
-                    job_repo.create(
-                        episode_id=episode.id,
-                        job_type=JobType.EMBED,
-                        priority=10,  # Low priority for backfill
-                    )
-                    queued += 1
-
+    try:
+        if not is_embeddings_available():
+            logger.info(
+                "Embeddings not available (sentence-transformers not installed), skipping backfill"
+            )
+            return
+        with get_db() as conn:
+            queued = JobRepository(conn).queue_missing_embeddings()
         if queued > 0:
             logger.info(f"Queued {queued} embedding jobs for backfill")
+    except Exception:
+        logger.exception("Embedding backfill failed; the next start tries again")
 
 
 def setup_signal_handlers():
@@ -171,15 +149,16 @@ async def lifespan(app: FastAPI):
             seed_fixtures(conn)
         logger.info("SEED_FIXTURES is set: workers and scheduler stay off")
     else:
-        # Queue embedding jobs for episodes missing embeddings
-        queue_missing_embeddings()
-
         # Start scheduler
         start_scheduler(interval_minutes=60)
 
         # Start workers
         worker_manager.start()
         logger.info("Workers started")
+
+        threading.Thread(
+            target=queue_missing_embeddings, name="embedding-backfill", daemon=True
+        ).start()
 
     # Start MCP session manager (must be running for Streamable HTTP to work)
     async with _mcp_server.session_manager.run():

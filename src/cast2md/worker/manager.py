@@ -5,6 +5,8 @@ import threading
 import time
 from typing import Optional
 
+from psycopg2.errors import UniqueViolation
+
 from cast2md.config.settings import get_settings
 from cast2md.db.connection import get_db, get_db_write
 from cast2md.db.models import EpisodeStatus, Job, JobStatus, JobType
@@ -774,11 +776,16 @@ class WorkerManager:
         if job_repo.has_pending_job(episode_id, JobType.EMBED):
             return
 
-        job_repo.create(
-            episode_id=episode_id,
-            job_type=JobType.EMBED,
-            priority=5,  # Medium priority for new transcripts
-        )
+        try:
+            job_repo.create(
+                episode_id=episode_id,
+                job_type=JobType.EMBED,
+                priority=5,  # Medium priority for new transcripts
+            )
+        except UniqueViolation:
+            # The backfill after the start was faster; the transcript is stored
+            conn.rollback()
+            return
         logger.debug(f"Queued embedding job for episode {episode_id}")
 
     @property
