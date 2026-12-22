@@ -1,161 +1,105 @@
 {% extends "base.html" %}
+{% from "_macros.html" import cover, pager %}
 
-{% block title %}Search - cast2md{% endblock %}
-{% block nav_active %}search{% endblock %}
-{% from "_macros.html" import episode_row %}
+{% block title %}{{ query ~ ' - ' if query }}Search - cast2md{% endblock %}
+
+{% set page_query = ['q=' ~ query|urlencode, 'feed_id=' ~ feed_id if feed_id else '', 'mode=' ~ mode, 'per_page=' ~ per_page]|select|join('&') %}
+{% set back = 'back=search&back_url=' ~ ('/search?' ~ page_query ~ '&page=' ~ page)|urlencode %}
 
 {% block content %}
-<div class="reading-col">
-    <header class="stream-head"><div><div class="kick">Episodes and transcripts</div><h1>Search</h1></div></header>
-    <section class="search-panel">
-    <form id="search-form" method="get" class="search-form">
-        <div class="cmdline">
-            <label class="visually-hidden" for="searchQuery">Search query</label>
-            <input class="input" type="search" id="searchQuery" name="q" value="{{ query }}" placeholder="Enter search terms…" autofocus>
-            <button class="btn btn-primary" type="submit">Search</button>
-        </div>
-        <div class="search-scope compact">
-            <div class="seg" role="radiogroup" aria-label="Search mode">
-                {% for value in ['hybrid', 'keyword', 'semantic'] %}
-                <label class="seg-opt">
-                    <input class="input" type="radio" name="mode" value="{{ value }}" {% if mode == value %}checked{% endif %} onchange="this.form.submit()">
-                    {{ value }}
-                </label>
+<header class="phead">
+    <div><div class="label is-accent">Episodes and transcripts</div><h1>Search</h1></div>
+    {% if query %}
+    <div class="phead-status">
+        <span><strong>{{ search_items|length }}</strong> episode{{ '' if search_items|length == 1 else 's' }}{{ ' on this page' if total_pages > 1 }}</span>
+        <span class="is-mono">{{ '{:,}'.format(total) }} match{{ '' if total == 1 else 'es' }}</span>
+    </div>
+    {% endif %}
+</header>
+
+<div class="cols">
+    <div class="main">
+        <form id="searchForm" role="search">
+            <div class="bigsearch">
+                <input class="input" type="search" id="searchQuery" name="q" value="{{ query }}" aria-label="Search query" placeholder="Words, a phrase or a question" data-search-field{% if not query %} autofocus{% endif %}>
+                <button class="btn btn-primary">Search</button>
+            </div>
+            <div class="toolbar search-scope">
+                <div class="seg" role="radiogroup" aria-label="Search mode">
+                    {% for value in ['hybrid', 'keyword', 'semantic'] %}<label class="seg-opt"><input type="radio" name="mode" value="{{ value }}"{% if mode == value %} checked{% endif %}>{{ value|capitalize }}</label>{% endfor %}
+                </div>
+                <select class="select" name="feed_id" aria-label="Podcast">
+                    <option value="">All podcasts</option>
+                    {% for feed in feeds %}<option value="{{ feed.id }}"{% if feed_id == feed.id %} selected{% endif %}>{{ feed.display_title }}</option>{% endfor %}
+                </select>
+            </div>
+            <input type="hidden" name="per_page" value="{{ per_page }}">
+        </form>
+        {% if actual_mode != mode %}<p class="muted">{{ mode|capitalize }} search is not available; these are {{ actual_mode }} results.</p>{% endif %}
+
+        {% for item in search_items %}
+        {% set ep = item.episode %}
+        {% set first = item.matches|map(attribute='seconds')|reject('none')|first %}
+        <section class="res">
+            {{ cover(item.feed_image_url) }}
+            <div>
+                <div class="feed-row-meta"><span class="feed-channel">{{ item.feed_title }}</span><span>· {{ ep.published_at|date }}</span>{% if ep.duration_seconds %}<span>· {{ ep.duration_seconds|duration }}</span>{% endif %}</div>
+                <h3><a href="/episodes/{{ ep.id }}?{{ 't=' ~ first ~ '&' if first is defined else '' }}{{ back }}">{{ ep.title }}</a></h3>
+            </div>
+            <div class="hits">
+                {% for match in item.matches %}
+                <div class="hit">
+                    {% if match.seconds is not none %}<a class="ts is-sm" href="/episodes/{{ ep.id }}?t={{ match.seconds }}&amp;{{ back }}">{{ match.seconds|clock }}</a>{% else %}<span class="mono-meta">Notes</span>{% endif %}
+                    <p>{% if match.speaker %}<b>{{ match.speaker }}</b> {% endif %}{{ match.html|safe }}</p>
+                </div>
                 {% endfor %}
             </div>
-            <label class="visually-hidden" for="feedFilter">Podcast</label>
-            <select class="select" id="feedFilter" name="feed_id" onchange="this.form.submit()">
-                <option value="">All podcasts</option>
-                {% for feed in feeds %}
-                <option value="{{ feed.id }}" {% if feed_id == feed.id %}selected{% endif %}>{{ feed.display_title }}</option>
-                {% endfor %}
-            </select>
-            <input type="hidden" name="per_page" value="{{ per_page }}">
-        </div>
-        {% if actual_mode != mode %}
-        <div class="meta">{{ mode }} unavailable — showing {{ actual_mode }} results</div>
+        </section>
+        {% endfor %}
+
+        {% if query and not search_items %}
+        <section class="blank">
+            <div class="label">No match</div>
+            <h3>Nothing found for “{{ query }}”.</h3>
+            <p class="lede">{% if feed_id %}The search covers one podcast only. {% endif %}{% if mode == 'keyword' %}Keyword finds the words themselves; Hybrid also finds passages that say the same in other words.{% else %}Try fewer or different words.{% endif %}</p>
+            <div class="actions">
+                {% if feed_id %}<a class="btn" href="/search?q={{ query|urlencode }}&amp;mode={{ mode }}">All podcasts</a>{% endif %}
+                {% if mode != 'hybrid' %}<a class="btn" href="/search?q={{ query|urlencode }}{{ '&feed_id=' ~ feed_id if feed_id else '' }}">Hybrid search</a>{% endif %}
+            </div>
+        </section>
         {% endif %}
-        {% if query %}<div class="meta num">{{ total }} result{{ '' if total == 1 else 's' }} · {{ search_items|length }} episode{{ '' if search_items|length == 1 else 's' }} · {{ results|length }} matches on this page</div>{% endif %}
-    </form>
-</section>
 
-{% if query and search_items %}
-<div class="media-stream search-results">
-    {% for item in search_items %}
-    {% set timestamp = '?t=' ~ item.first_timestamp if item.first_timestamp is not none else '' %}
-    {% set separator = '&' if timestamp else '?' %}
-    {% set back_url = ('/search?q=' ~ query|urlencode ~ ('&feed_id=' ~ feed_id if feed_id else '') ~ '&mode=' ~ mode ~ '&per_page=' ~ per_page ~ '&page=' ~ page)|urlencode %}
-    {{ episode_row(item, href='/episodes/' ~ item.episode.id ~ timestamp ~ separator ~ 'back=search&back_url=' ~ back_url) }}
-    {% endfor %}
-</div>
+        {{ pager(page, total_pages, page_query, newer='Back', older='More results') }}
 
-{% if total_pages > 1 %}
-<nav class="reading-pagination" aria-label="Search result pages">
-    {% if page > 1 %}<a class="btn btn-ghost compact" href="?q={{ query|urlencode }}{% if feed_id %}&amp;feed_id={{ feed_id }}{% endif %}&amp;mode={{ mode }}&amp;per_page={{ per_page }}&amp;page={{ page - 1 }}">← Previous</a>{% endif %}
-    <span class="meta num">Page {{ page }} of {{ total_pages }}</span>
-    {% if page < total_pages %}<a class="btn btn-ghost compact" href="?q={{ query|urlencode }}{% if feed_id %}&amp;feed_id={{ feed_id }}{% endif %}&amp;mode={{ mode }}&amp;per_page={{ per_page }}&amp;page={{ page + 1 }}">Next →</a>{% endif %}
-</nav>
-{% endif %}
-
-{% elif query %}
-<section class="empty empty-reading">
-    <div class="kick">Search</div>
-    <h3>No results for “{{ query }}”.</h3>
-    <p>Try a shorter query, another mode, or all podcasts.</p>
-</section>
-
-{% else %}
-<section class="empty empty-reading">
-    <div class="kick">Search</div>
-    <h3>Search episodes and transcripts.</h3>
-    <p>Use words, exact phrases, or semantic search across your podcast library.</p>
-</section>
-
-{% if recent_transcripts %}
-<section class="recent-list">
-    <div class="sec-head"><div><div class="kick">Recently transcribed</div><h2>Latest transcripts</h2></div></div>
-    <div class="row-group">
-    {% for episode, feed_title, image_url in recent_transcripts %}
-        <a class="row" href="/episodes/{{ episode.id }}?back=search"><span class="truncate"><span class="row-title">{{ episode.title }}</span><span class="row-meta"><span class="accent">{{ feed_title }}</span> · {{ episode.updated_at|timeago }}</span></span></a>
-    {% endfor %}
+        {% if not query and recent_transcripts %}
+        <section class="block">
+            <h2 class="rule-label">Latest transcripts</h2>
+            {% for episode, feed_title, image_url in recent_transcripts %}
+            <a class="show" href="/episodes/{{ episode.id }}?back=search">{{ cover(image_url, 'is-sm') }}<div class="show-body"><span class="title-line">{{ episode.title }}</span><div class="mono-meta">{{ feed_title }} · {{ episode.updated_at|timeago }}</div></div></a>
+            {% endfor %}
+        </section>
+        {% endif %}
     </div>
-</section>
-{% endif %}
-{% endif %}
+
+    <aside class="rail">
+        <section>
+            <h2 class="label">Index</h2>
+            <dl class="facts is-num">
+                <dt>Indexed episodes</dt><dd>{{ '{:,}'.format(index_stats.indexed_episodes) }}</dd>
+                <dt>With embeddings</dt><dd>{{ '{:,}'.format(index_stats.embedded_episodes) }}</dd>
+                <dt>Segments</dt><dd>{{ '{:,}'.format(index_stats.total_segments) }}</dd>
+            </dl>
+        </section>
+    </aside>
 </div>
-
-<details class="disclose">
-    <summary class="kick">Index</summary>
-    <div class="disclose-body meta num">{{ index_stats.indexed_episodes }} indexed episodes · {{ index_stats.embedded_episodes }} embedded episodes · {{ index_stats.total_segments }} segments</div>
-</details>
-
-<dialog id="episodeDetailModal" class="dialog dialog-wide">
-    <button class="btn btn-ghost btn-icon dialog-close" type="button" onclick="closeEpisodeModal()" aria-label="Close">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
-    </button>
-    <h2 class="dialog-title" id="modalTitle">Episode</h2>
-    <div class="kick" id="modalMeta"></div>
-    <div class="dialog-body" id="modalLoading">Loading…</div>
-    <div id="modalBody" hidden>
-        <div class="reader reader-clamp" id="modalShowNotes"></div>
-        <div id="transcriptSection">
-            <div class="kick">Transcript matches · <span id="transcriptMatchCount">0</span></div>
-            <div id="modalTranscriptMatches"></div>
-        </div>
-    </div>
-    <div class="dialog-actions actions"><a class="btn btn-secondary" id="modalEpisodeLink" href="#">Open episode</a></div>
-</dialog>
 {% endblock %}
 
 {% block scripts %}
-<script>
-const episodeModal = document.getElementById('episodeDetailModal');
-
-async function openEpisodeModal(episodeId, query) {
-    document.getElementById('modalLoading').hidden = false;
-    document.getElementById('modalBody').hidden = true;
-    document.getElementById('modalEpisodeLink').href = `/episodes/${episodeId}`;
-    episodeModal.showModal();
-    try {
-        const response = await fetch(`/api/search/episode-detail/${episodeId}?q=${encodeURIComponent(query)}`);
-        if (!response.ok) throw new Error('Failed to load episode details');
-        const data = await response.json();
-        document.getElementById('modalTitle').textContent = data.title;
-        document.getElementById('modalMeta').textContent = `${data.feed_title}${data.published_at ? ' · ' + data.published_at.substring(0, 10) : ''}`;
-        document.getElementById('modalShowNotes').innerHTML = data.description ? sanitizeHtml(data.description) : '<p class="muted">No show notes available.</p>';
-        const matches = data.transcript_matches || [];
-        document.getElementById('transcriptMatchCount').textContent = matches.length;
-        document.getElementById('modalTranscriptMatches').innerHTML = matches.map((match) => {
-            const timestamp = `${String(Math.floor(match.segment_start / 60)).padStart(2, '0')}:${String(Math.floor(match.segment_start % 60)).padStart(2, '0')}`;
-            const speaker = match.speaker ? `<b class="transcript-speaker">${escapeHtml(match.speaker)}:</b> ` : '';
-            return `<div class="cue"><time>${timestamp}</time><span>${speaker}${match.snippet}</span></div>`;
-        }).join('');
-        document.getElementById('modalLoading').hidden = true;
-        document.getElementById('modalBody').hidden = false;
-    } catch (error) {
-        document.getElementById('modalLoading').textContent = error.message;
-    }
-}
-
-function closeEpisodeModal() { episodeModal.close(); }
-
-function escapeHtml(text) {
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
-}
-
-function sanitizeHtml(html) {
-    const allowedTags = ['a', 'p', 'br', 'strong', 'b', 'em', 'i', 'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4'];
-    const div = document.createElement('div');
-    div.innerHTML = html;
-    div.querySelectorAll('*').forEach((element) => {
-        if (!allowedTags.includes(element.tagName.toLowerCase())) element.replaceWith(...element.childNodes);
-        else Array.from(element.attributes).forEach((attribute) => {
-            if (!(element.tagName.toLowerCase() === 'a' && attribute.name === 'href')) element.removeAttribute(attribute.name);
-        });
-    });
-    return div.innerHTML;
-}
+<script type="module">
+// Another mode or podcast repeats the search; without a query there is nothing to repeat.
+const form = document.getElementById('searchForm');
+form.addEventListener('change', (event) => {
+    if (event.target.id !== 'searchQuery' && form.elements.q.value.trim()) form.submit();
+});
 </script>
 {% endblock %}

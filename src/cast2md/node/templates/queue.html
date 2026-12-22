@@ -1,119 +1,45 @@
 {% extends "base.html" %}
+{% from "_icons.html" import icon, status_chip %}
 
-{% block title %}Queue - Transcriber Node{% endblock %}
+{% block title %}Queue - cast2md node{% endblock %}
 
 {% block content %}
-<header class="page-head"><div><div class="kick">Jobs from {{ config.server_url if config else 'server' }}</div><h1>Transcription Queue</h1></div></header>
-
-{% if not config %}
-<section class="section">
-    <header>
-        <h3>Not Configured</h3>
-    </header>
-    <p>This node is not registered with a server.</p>
-    <p>Run <code>cast2md node register --server &lt;server_url&gt; --name "Node Name"</code> to register.</p>
-</section>
-{% elif error %}
-<section class="section">
-    <header>
-        <h3>Error Loading Queue</h3>
-    </header>
-    <p>{{ error }}</p>
-</section>
-{% elif queue %}
-
-<div class="hero">
-    <section class="hero-cell">
-        <h3>{{ queue.transcribe_queue.queued }}</h3>
-        <p>Queued</p>
-    </section>
-    <section class="hero-cell">
-        <h3>{{ queue.transcribe_queue.running }}</h3>
-        <p>Running</p>
-    </section>
-    <section class="hero-cell">
-        <h3>{{ queue.transcribe_queue.completed }}</h3>
-        <p>Completed</p>
-    </section>
-    <section class="hero-cell">
-        <h3>{{ queue.transcribe_queue.failed }}</h3>
-        <p>Failed</p>
-    </section>
-</div>
-
-{% if queue.transcribe_queue.running_jobs %}
-<section class="section">
-    <header>
-        <h3>Running Jobs</h3>
-    </header>
-    <table class="table">
-        <thead>
-            <tr>
-                <th>Job ID</th>
-                <th>Episode</th>
-                <th>Priority</th>
-            </tr>
-        </thead>
-        <tbody>
-            {% for job in queue.transcribe_queue.running_jobs %}
-            <tr>
-                <td>{{ job.job_id }}</td>
-                <td>{{ job.episode_title }}</td>
-                <td>{{ job.priority }}</td>
-            </tr>
-            {% endfor %}
-        </tbody>
-    </table>
-</section>
-{% endif %}
-
-{% if queue.transcribe_queue.queued_jobs %}
-<section class="section">
-    <header>
-        <h3>Queued Jobs</h3>
-    </header>
-    <table class="table">
-        <thead>
-            <tr>
-                <th>Job ID</th>
-                <th>Episode</th>
-                <th>Priority</th>
-            </tr>
-        </thead>
-        <tbody>
-            {% for job in queue.transcribe_queue.queued_jobs %}
-            <tr>
-                <td>{{ job.job_id }}</td>
-                <td>{{ job.episode_title }}</td>
-                <td>{{ job.priority }}</td>
-            </tr>
-            {% endfor %}
-        </tbody>
-    </table>
-</section>
-{% endif %}
-
-{% if not queue.transcribe_queue.running_jobs and not queue.transcribe_queue.queued_jobs %}
-<section class="section">
-    <div class="hero-cell">
-        <p>No transcription jobs in queue</p>
+{% set jobs = queue.transcribe_queue if queue else none %}
+<header class="phead">
+    <div><div class="label is-accent">Transcription on the server</div><h1>Queue</h1></div>
+    {% if jobs %}
+    <div class="phead-status">
+        <span><strong>{{ jobs.running }}</strong> running</span><span><strong>{{ jobs.queued }}</strong> queued</span>
+        {% if jobs.failed %}<span class="is-alert">{{ icon('warn', 15) }}{{ jobs.failed }} failed</span>{% endif %}
+        <span class="is-mono">{{ jobs.completed }} completed</span>
     </div>
-</section>
-{% endif %}
+    {% endif %}
+</header>
 
+{% if not jobs %}
+<section class="failed block">
+    <div class="label">{{ icon('warn', 15) }}No answer</div>
+    <h3>The server's queue could not be read.</h3>
+    <pre class="quoted">{{ error or 'No message.' }}</pre>
+    <p class="is-small">{{ config.server_url }}, tried again every 10 seconds.</p>
+</section>
+{% elif jobs.running_jobs or jobs.queued_jobs %}
+<table class="t block">
+    <thead><tr><th scope="col" style="width: 55%">Episode</th><th scope="col">Job</th><th scope="col">Priority</th><th scope="col">Status</th></tr></thead>
+    <tbody>
+        {% for state, entries in [('running', jobs.running_jobs), ('queued', jobs.queued_jobs)] %}{% for job in entries %}
+        <tr>
+            <th scope="row"><span class="tt">{{ job.episode_title }}</span></th>
+            <td data-label="Job"><span class="mono">#{{ job.job_id }}</span></td>
+            <td data-label="Priority"><span class="mono">{{ job.priority }}</span></td>
+            <td data-label="Status">{{ status_chip(state) }}</td>
+        </tr>
+        {% endfor %}{% endfor %}
+    </tbody>
+</table>
 {% else %}
-<section class="section">
-    <header>
-        <h3>Loading...</h3>
-    </header>
-    <p>Unable to load queue status.</p>
-</section>
+<section class="blank"><div class="label">Queue</div><h3>No transcription is waiting.</h3></section>
 {% endif %}
 {% endblock %}
 
-{% block scripts %}
-<script>
-// Auto-refresh every 10 seconds
-setTimeout(() => window.location.reload(), 10000);
-</script>
-{% endblock %}
+{% block scripts %}{% if config %}<script type="module">autoReload(10000);</script>{% endif %}{% endblock %}

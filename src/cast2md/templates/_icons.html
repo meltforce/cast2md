@@ -1,0 +1,36 @@
+{# Also imported by the transcriber node, which has none of the server's filters. #}
+{# Line icons on a 24px grid; the paths are those of vimmary's icons.tsx where both apps have the icon. #}
+{% macro icon(name, size=16, width=2) -%}
+<svg width="{{ size }}" height="{{ size }}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="{{ width }}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+{%- if name == 'dots' %}<g fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></g>
+{%- elif name == 'search' %}<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>
+{%- elif name == 'plus' %}<path d="M12 5v14M5 12h14"/>
+{%- elif name == 'settings' %}<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>
+{%- elif name == 'warn' %}<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17v.5"/>
+{%- elif name == 'left' %}<path d="M15 5l-7 7 7 7"/>
+{%- elif name == 'download' %}<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>
+{%- elif name == 'external' %}<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>
+{%- elif name == 'refresh' %}<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/>
+{%- elif name == 'running' %}<path d="M12 3a9 9 0 1 0 9 9"/>
+{%- elif name == 'copy' %}<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/>
+{%- elif name == 'library' %}<rect x="3.5" y="4" width="4.5" height="16" rx="1"/><rect x="10" y="4" width="4.5" height="16" rx="1"/><path d="M16.5 6.2l3.4-1 3 13.6-3.4 1z"/>
+{%- elif name == 'podcast' %}<circle cx="12" cy="12" r="2"/><path d="M8 8a5.7 5.7 0 0 0 0 8M16 8a5.7 5.7 0 0 1 0 8M5.2 5.2a9.6 9.6 0 0 0 0 13.6M18.8 5.2a9.6 9.6 0 0 1 0 13.6"/>
+{%- elif name == 'queue' %}<path d="M4 6h16M4 10h16M4 14h10M4 18h7"/>
+{%- elif name == 'status' %}<path d="M5 20V11M12 20V4M19 20v-6"/>
+{%- elif name == 'trash' %}<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>
+{%- elif name == 'clock' %}<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>
+{%- elif name == 'close' %}<path d="M6 6l12 12M18 6 6 18"/>
+{%- elif name == 'pencil' %}<path d="M4 20h4L19 9l-4-4L4 16zM13 7l4 4"/>
+{%- elif name == 'mic' %}<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>
+{%- endif -%}
+</svg>
+{%- endmacro %}
+
+{# Eight episode states and five job states in four treatments; the word is the state's own name. #}
+{% macro status_chip(value, class_name='') -%}
+{% if value in ['downloading', 'transcribing', 'running'] %}{% set treatment, glyph = 'running', 'running' %}
+{%- elif value in ['failed', 'stuck'] %}{% set treatment, glyph = 'failed', 'warn' %}
+{%- elif value in ['completed', 'done', 'idle', 'ready'] %}{% set treatment, glyph = 'done', '' %}
+{%- else %}{% set treatment, glyph = 'queued', 'clock' %}{% endif -%}
+<span class="status status-{{ treatment }} {{ class_name }}">{% if glyph %}{{ icon(glyph, 12, 2.6 if glyph == 'running' else 2) }}{% endif %}{{ value|replace('_', ' ') }}</span>
+{%- endmacro %}

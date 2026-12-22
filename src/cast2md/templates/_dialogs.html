@@ -1,0 +1,22 @@
+{# Asked by showConfirm and showPrompt in cast2md.js. #}
+{% from "_icons.html" import icon %}
+<dialog id="confirmDialog" class="dialog" aria-labelledby="confirmDialogTitle">
+    <form method="dialog">
+        <h2 class="dialog-title" id="confirmDialogTitle"></h2>
+        <p class="dialog-body"></p>
+        <div class="dialog-actions">
+            <button class="btn btn-primary" value="confirm">Confirm</button>
+            <button type="button" class="btn" data-close>Cancel</button>
+        </div>
+    </form>
+</dialog>
+<dialog id="promptDialog" class="dialog" aria-labelledby="promptDialogTitle">
+    <form method="dialog">
+        <h2 class="dialog-title" id="promptDialogTitle"></h2>
+        <div class="field"><label for="promptDialogInput"></label><input class="input" id="promptDialogInput" autocomplete="off"></div>
+        <div class="dialog-actions">
+            <button class="btn btn-primary" value="confirm">OK</button>
+            <button type="button" class="btn" data-close>Cancel</button>
+        </div>
+    </form>
+</dialog>

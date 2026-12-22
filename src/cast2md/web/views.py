@@ -1,6 +1,11 @@
 """Web UI views."""
 
+import logging
 import re
+from datetime import datetime, timedelta
+from html import escape, unescape
+from itertools import groupby
+from pathlib import Path
 
 import bleach
 from fastapi import APIRouter, Request
@@ -14,8 +19,18 @@ from cast2md.db.repository import (
     FeedRepository,
     JobRepository,
 )
-from cast2md.web.status_view import build_status_context, collect_status_data
+from cast2md.web.assets import asset_version
+from cast2md.web.status_view import (
+    build_status_context,
+    build_workers,
+    build_working_now,
+    collect_status_data,
+    collect_worker_data,
+    worker_names,
+)
 from cast2md.worker import get_worker_manager
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["web"])
 
@@ -39,20 +54,22 @@ def _get_raw_version() -> str:
     return ".".join(parts)
 
 
+# How many passages the search page lists under one episode.
+MAX_MATCHES_PER_EPISODE = 3
+
 # Allowed HTML tags for shownotes
 ALLOWED_TAGS = ["a", "p", "br", "strong", "b", "em", "i", "ul", "ol", "li", "h1", "h2", "h3", "h4"]
 ALLOWED_ATTRIBUTES = {"a": ["href", "title", "target"]}
 
 
 def strip_html(text: str | None) -> str:
-    """Strip HTML tags from text."""
+    """Reduce HTML to its text."""
     if not text:
         return ""
-    # Remove HTML tags
-    clean = re.sub(r"<[^>]+>", "", text)
-    # Normalize whitespace
-    clean = re.sub(r"\s+", " ", clean).strip()
-    return clean
+    # A block ends a word; an inline tag does not.
+    clean = re.sub(r"</?(?:p|br|div|li|ul|ol|h[1-6])\b[^>]*>", " ", text, flags=re.I)
+    clean = unescape(re.sub(r"<[^>]+>", "", clean))
+    return re.sub(r"\s+", " ", clean).strip()
 
 
 def sanitize_html(text: str | None) -> str:
@@ -70,138 +87,70 @@ def sanitize_html(text: str | None) -> str:
     )
 
 
-def truncate_html(text: str | None, length: int = 300) -> str:
-    """Truncate text, stripping HTML first for safe truncation.
-
-    Args:
-        text: Text (possibly with HTML) to truncate.
-        length: Maximum length.
-
-    Returns:
-        Truncated plain text with ellipsis if needed.
-    """
-    if not text:
+def format_clock(seconds: float | None) -> str:
+    """Format a position or length as m:ss, or h:mm:ss from one hour on."""
+    if seconds is None:
         return ""
-    # Strip HTML for truncation to avoid broken tags
-    plain = strip_html(text)
-    if len(plain) <= length:
-        return plain
-    # Find last space before cutoff
-    truncated = plain[:length]
-    last_space = truncated.rfind(" ")
-    if last_space > length // 2:
-        truncated = truncated[:last_space]
-    return truncated + "..."
+    minutes, secs = divmod(int(seconds), 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
+
+
+def _transcript_body(content: str) -> str:
+    """The transcript without its title and language lines."""
+    lines = content.split("\n")
+    for index, line in enumerate(lines):
+        is_header = line.startswith("#") or (line.startswith("*") and line.endswith("*"))
+        if line.strip() and not is_header:
+            return "\n".join(lines[index:])
+    return ""
+
+
+def count_transcript_words(content: str) -> int:
+    """Count the spoken words, without header, timestamps and speaker names."""
+    from cast2md.search.parser import parse_transcript_segments
+
+    segments = parse_transcript_segments(content)
+    if segments:
+        return sum(len(segment.text.split()) for segment in segments)
+    return len(_transcript_body(content).split())
 
 
 def render_transcript_html(content: str) -> str:
-    """Convert transcript markdown to HTML with timestamp IDs.
+    """Convert transcript markdown to HTML, one `.cue` per segment.
 
-    Parses transcript segments and renders them as structured HTML
-    with clickable timestamps and data attributes for audio sync.
-    Falls back to plain text rendering for transcripts without timestamps.
+    The speaker stands on its own line where it changes. A transcript without
+    timestamps becomes plain paragraphs. The title and the language line are
+    left out, because the page shows both itself.
 
     Args:
         content: Raw transcript markdown content.
 
     Returns:
-        HTML string with structured transcript segments.
+        HTML string.
     """
-    from html import escape
-
     from cast2md.search.parser import merge_word_level_segments, parse_transcript_segments
 
-    segments = parse_transcript_segments(content)
+    segments = merge_word_level_segments(parse_transcript_segments(content))
+    if not segments:
+        paragraphs = (para.strip() for para in _transcript_body(content).split("\n\n"))
+        return "\n".join(f'<p class="cue-text">{escape(para)}</p>' for para in paragraphs if para)
+
     html_parts = []
-
-    # Extract header (title + language) before first timestamp
-    header_match = re.match(r"^(.*?)(?=\*\*\[)", content, re.DOTALL)
-    if header_match:
-        header = header_match.group(1).strip()
-        # Extract title from markdown header
-        title_match = re.search(r"^# (.+)$", header, re.MULTILINE)
-        if title_match:
-            html_parts.append(f'<h3 class="transcript-title">{escape(title_match.group(1))}</h3>')
-        # Extract language metadata
-        meta_match = re.search(r"^\*(.+)\*$", header, re.MULTILINE)
-        if meta_match:
-            html_parts.append(f'<p class="transcript-meta">{escape(meta_match.group(1))}</p>')
-
-    # Merge word-level segments into phrases for better readability
-    segments = merge_word_level_segments(segments)
-
-    if segments:
-        # Render with timestamps
-        for segment in segments:
-            ts_int = int(segment.start)
-            minutes = ts_int // 60
-            seconds = ts_int % 60
-            ts_display = f"{minutes:02d}:{seconds:02d}"
-
-            speaker_html = (
-                f'<b class="transcript-speaker">{escape(segment.speaker)}</b> '
-                if segment.speaker
-                else ""
-            )
-
-            html_parts.append(
-                f'<div class="transcript-segment" id="ts-{ts_int}" '
-                f'data-start="{segment.start}" data-end="{segment.end}">'
-                f'<a href="#ts-{ts_int}" class="transcript-timestamp">[{ts_display}]</a>'
-                f'<span class="transcript-text">{speaker_html}{escape(segment.text)}</span>'
-                f"</div>"
-            )
-    else:
-        # Fallback: render plain text for transcripts without timestamps
-        # Extract title and metadata first
-        title_match = re.search(r"^# (.+)$", content, re.MULTILINE)
-        if title_match:
-            html_parts.append(f'<h3 class="transcript-title">{escape(title_match.group(1))}</h3>')
-        meta_match = re.search(r"^\*(.+)\*$", content, re.MULTILINE)
-        if meta_match:
-            html_parts.append(f'<p class="transcript-meta">{escape(meta_match.group(1))}</p>')
-
-        # Get the body text (skip header lines)
-        lines = content.split("\n")
-        body_lines = []
-        skip_header = True
-        for line in lines:
-            if skip_header:
-                # Skip title and metadata lines
-                if line.startswith("#") or (line.startswith("*") and line.endswith("*")):
-                    continue
-                if line.strip() == "":
-                    continue
-                skip_header = False
-            body_lines.append(line)
-
-        # Render paragraphs
-        body_text = "\n".join(body_lines)
-        paragraphs = body_text.split("\n\n")
-        for para in paragraphs:
-            para = para.strip()
-            if para:
-                html_parts.append(f'<p class="transcript-text">{escape(para)}</p>')
-
+    previous_speaker = None
+    for segment in segments:
+        start = int(segment.start)
+        speaker_html = ""
+        if segment.speaker and segment.speaker != previous_speaker:
+            speaker_html = f'<b class="who">{escape(segment.speaker)}</b>'
+        previous_speaker = segment.speaker
+        html_parts.append(
+            f'<div class="cue" id="ts-{start}" data-start="{segment.start}">'
+            f'<a href="#ts-{start}" class="ts" aria-label="Link to {format_clock(start)}">'
+            f"{format_clock(start)}</a>"
+            f"<p>{speaker_html}{escape(segment.text)}</p></div>"
+        )
     return "\n".join(html_parts)
-
-
-def sanitize_search_snippet(text: str | None) -> str:
-    """Sanitize search snippet, keeping only <mark> tags for highlighting.
-
-    PostgreSQL ts_headline adds <mark> tags for keyword highlighting.
-    This strips all other HTML but preserves <mark> for rendering.
-    """
-    if not text:
-        return ""
-    from html import escape
-
-    # First escape everything
-    escaped = escape(text)
-    # Then restore <mark> and </mark> tags
-    escaped = escaped.replace("&lt;mark&gt;", "<mark>")
-    escaped = escaped.replace("&lt;/mark&gt;", "</mark>")
-    return escaped
 
 
 def timeago(dt) -> str:
@@ -211,10 +160,8 @@ def timeago(dt) -> str:
         dt: datetime object or ISO string.
 
     Returns:
-        Relative time string like "2h ago", "3d ago", "Jan 15".
+        Relative time string like "2 h ago", "3 d ago", "Jan 15".
     """
-    from datetime import datetime
-
     if dt is None:
         return ""
 
@@ -236,13 +183,13 @@ def timeago(dt) -> str:
         return "just now"
     elif seconds < 3600:
         minutes = int(seconds / 60)
-        return f"{minutes}m ago"
+        return f"{minutes} min ago"
     elif seconds < 86400:
         hours = int(seconds / 3600)
-        return f"{hours}h ago"
+        return f"{hours} h ago"
     elif seconds < 604800:  # 7 days
         days = int(seconds / 86400)
-        return f"{days}d ago"
+        return "yesterday" if days == 1 else f"{days} d ago"
     else:
         # Show date for older items
         return dt.strftime("%b %d")
@@ -255,8 +202,8 @@ def format_duration(seconds: int | None) -> str:
     hours, remainder = divmod(int(seconds), 3600)
     minutes = remainder // 60
     if hours:
-        return f"{hours}h {minutes:02d}m"
-    return f"{minutes}m"
+        return f"{hours} h {minutes:02d} min"
+    return f"{minutes} min"
 
 
 def episode_excerpt(text: str | None, length: int = 240) -> str:
@@ -270,30 +217,82 @@ def episode_excerpt(text: str | None, length: int = 240) -> str:
     return f"{shortened}…"
 
 
-def episode_day_group(dt) -> str:
-    """Return the stream group label for an episode publication date."""
-    from datetime import datetime, timedelta
-
+def format_day(dt) -> str:
+    """Return the label of a day: "Monday · December 21", with the year if it is another one."""
     if not dt:
         return "Undated"
-    today = datetime.now(dt.tzinfo).date() if dt.tzinfo else datetime.now().date()
-    if dt.date() == today:
-        return "Today"
-    if dt.date() == today - timedelta(days=1):
-        return "Yesterday"
-    return f"{dt.day} {dt.strftime('%B')}"
+    label = f"{dt.strftime('%A · %B')} {dt.day}"
+    return label if dt.year == datetime.now(dt.tzinfo).year else f"{label}, {dt.year}"
+
+
+def group_by_day(items: list[dict]) -> list[tuple[str, list[dict]]]:
+    """Split a sorted list of episode items into (day label, items) pairs."""
+    grouped = groupby(items, key=lambda item: format_day(item["episode"].published_at))
+    return [(day, list(group)) for day, group in grouped]
+
+
+def group_by_month(items: list[dict]) -> list[tuple[str, list[dict]]]:
+    """Split a sorted list of episode items into (month label, items) pairs."""
+
+    def month(item: dict) -> str:
+        published_at = item["episode"].published_at
+        return published_at.strftime("%B %Y") if published_at else "Undated"
+
+    return [(label, list(group)) for label, group in groupby(items, key=month)]
+
+
+def format_when(dt) -> str:
+    """Return "Tuesday, 07:28" within the last six days, else the date."""
+    if not dt:
+        return "Undated"
+    age = datetime.now(dt.tzinfo) - dt
+    if timedelta(0) <= age < timedelta(days=6):
+        return dt.strftime("%A, %H:%M")
+    return format_date(dt)
+
+
+def format_date(dt) -> str:
+    """Return "Dec 22, 2026"."""
+    return f"{dt.strftime('%b')} {dt.day}, {dt.year}" if dt else "Undated"
+
+
+def source_label(source: str | None) -> str:
+    """Name where a transcript came from: `transcript_source` or a key of the source counts."""
+    if source and source.startswith(("podcast2.0", "publisher")):
+        return "Publisher"
+    return {"pocketcasts": "Pocket Casts", "whisper": "Whisper"}.get(source or "", "Unknown")
 
 
 def highlight_query(text: str | None, query: str) -> str:
-    """Escape a search excerpt and emphasize matching query terms."""
-    from html import escape
-
-    clean = escape(strip_html(text))
+    """Escape a search excerpt and mark the words that start with a query term."""
+    clean = strip_html(text)
     terms = sorted(set(re.findall(r"[\w'-]+", query)), key=len, reverse=True)
     if not terms:
-        return clean
-    pattern = re.compile("(" + "|".join(re.escape(term) for term in terms) + ")", re.I)
-    return pattern.sub(r"<strong>\1</strong>", clean)
+        return escape(clean)
+    pattern = re.compile(r"\b((?:" + "|".join(re.escape(term) for term in terms) + r")\w*)", re.I)
+    # Every odd part is a match. Escaping comes after the split, or the query
+    # "amp" would mark the inside of an entity.
+    return "".join(
+        f"<mark>{escape(part)}</mark>" if index % 2 else escape(part)
+        for index, part in enumerate(pattern.split(clean))
+    )
+
+
+def _open_jobs() -> int:
+    """The number on the Queue tab."""
+    with get_db() as conn:
+        return JobRepository(conn).count_open()
+
+
+def _read_transcript(path: str | None) -> str | None:
+    """Read a transcript file; None when there is none or it is unreadable."""
+    if not path:
+        return None
+    try:
+        return Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        logger.warning("Transcript file is unreadable: %s", path)
+        return None
 
 
 def configure_templates(t: Jinja2Templates):
@@ -303,16 +302,22 @@ def configure_templates(t: Jinja2Templates):
     # Add custom filters
     templates.env.filters["strip_html"] = strip_html
     templates.env.filters["sanitize_html"] = sanitize_html
-    templates.env.filters["truncate_html"] = truncate_html
     templates.env.filters["render_transcript"] = render_transcript_html
-    templates.env.filters["search_snippet"] = sanitize_search_snippet
     templates.env.filters["timeago"] = timeago
     templates.env.filters["duration"] = format_duration
     templates.env.filters["episode_excerpt"] = episode_excerpt
-    templates.env.filters["highlight_query"] = highlight_query
+    templates.env.filters["clock"] = format_clock
+    templates.env.filters["day"] = format_day
+    templates.env.filters["groupby_day"] = group_by_day
+    templates.env.filters["groupby_month"] = group_by_month
+    templates.env.filters["when"] = format_when
+    templates.env.filters["date"] = format_date
+    templates.env.filters["source_label"] = source_label
     # Add global template variables - read version from pyproject.toml
     # to preserve the original format (e.g., "2026.01" not Python-normalized "2026.1")
     templates.env.globals["app_version"] = _get_raw_version()
+    templates.env.globals["asset_version"] = asset_version()
+    templates.env.globals["open_jobs"] = _open_jobs
 
 
 @router.get("/", response_class=HTMLResponse)
@@ -343,6 +348,9 @@ def episodes_index(
         job_repo = JobRepository(conn)
         feeds = feed_repo.get_all()
         status_counts = episode_repo.count_by_status()
+        per_feed_counts = episode_repo.count_by_status_per_feed()
+        worker_data = collect_worker_data(conn)
+        working_now = build_working_now(worker_data)
         raw_items, total = episode_repo.get_library_page(
             query=q,
             status_group=status_group,
@@ -359,30 +367,33 @@ def episodes_index(
                 offset=(page - 1) * per_page,
             )
 
-        items = []
-        for episode, feed_title, feed_image_url in raw_items:
-            progress = None
-            worker = None
-            if episode.status == EpisodeStatus.TRANSCRIBING:
-                running_jobs = [
-                    job for job in job_repo.get_by_episode(episode.id) if job.started_at
-                ]
-                if running_jobs:
-                    progress = running_jobs[-1].progress_percent
-                    worker = running_jobs[-1].assigned_node_id or "local worker"
-            items.append(
-                {
-                    "episode": episode,
-                    "feed_title": feed_title,
-                    "feed_image_url": feed_image_url,
-                    "summary": episode_excerpt(episode.description),
-                    "progress": progress,
-                    "worker": worker,
-                    "group_label": episode_day_group(episode.published_at),
-                }
-            )
+        queued_count = job_repo.count_by_status().get("queued", 0)
 
-    last_polled = max((feed.last_polled for feed in feeds if feed.last_polled), default=None)
+    working_by_episode = {entry["episode"].id: entry for entry in working_now}
+    items = [
+        {
+            "episode": episode,
+            "feed_title": feed_title,
+            "feed_image_url": feed_image_url,
+            "summary": episode_excerpt(episode.description),
+            "working": working_by_episode.get(episode.id),
+        }
+        for episode, feed_title, feed_image_url in raw_items
+    ]
+
+    lead = None
+    if items and page == 1 and not q and not status_group:
+        lead = items.pop(0)
+        transcript = _read_transcript(lead["episode"].transcript_path)
+        lead["word_count"] = count_transcript_words(transcript) if transcript else 0
+
+    top_feeds = sorted(
+        (
+            {"feed": feed, "episode_count": sum(per_feed_counts.get(feed.id, {}).values())}
+            for feed in feeds
+        ),
+        key=lambda item: (-item["episode_count"], item["feed"].display_title.casefold()),
+    )[:5]
     return templates.TemplateResponse(
         request,
         "episodes.html",
@@ -395,11 +406,15 @@ def episodes_index(
             "per_page": per_page,
             "total": total,
             "total_pages": total_pages,
-            "feed_count": len(feeds),
+            "lead": lead,
+            "today": datetime.now(),
+            "top_feeds": top_feeds,
+            "working_now": working_now,
+            "queued_count": queued_count,
+            "failed_count": status_counts.get(EpisodeStatus.FAILED.value, 0),
             "episode_count": sum(status_counts.values()),
             "transcribed_count": status_counts.get(EpisodeStatus.COMPLETED.value, 0),
             "transcribing_count": status_counts.get(EpisodeStatus.TRANSCRIBING.value, 0),
-            "last_polled": last_polled,
         },
     )
 
@@ -415,6 +430,7 @@ def feeds_index(request: Request, sort: str = "recent"):
         status_counts = episode_repo.count_by_status()
         per_feed_counts = episode_repo.count_by_status_per_feed()
         latest_published = episode_repo.get_latest_published_at_per_feed()
+        source_counts = episode_repo.count_by_transcript_source()
 
         # Add episode counts to feeds
         feeds_with_counts = []
@@ -443,15 +459,18 @@ def feeds_index(request: Request, sort: str = "recent"):
             )
 
     total_episodes = sum(status_counts.values())
+    last_polled = max((feed.last_polled for feed in feeds if feed.last_polled), default=None)
 
     return templates.TemplateResponse(
         request,
-        "index.html",
+        "feeds.html",
         {
             "request": request,
             "feeds": feeds_with_counts,
             "status_counts": status_counts,
             "total_episodes": total_episodes,
+            "source_counts": source_counts,
+            "last_polled": last_polled,
             "sort": sort,
         },
     )
@@ -532,7 +551,7 @@ def feed_detail(
             page = total_pages
 
         # Get transcript source stats for this feed
-        transcript_stats = episode_repo.get_transcript_source_stats(feed_id)
+        source_counts = episode_repo.count_by_transcript_source(feed_id)
         feed_status_counts = episode_repo.get_status_counts_for_feed(feed_id)
 
         # Count episodes needing transcription (new or needs_audio)
@@ -547,27 +566,32 @@ def feed_detail(
             feed_id, EpisodeStatus.AUDIO_READY
         )
 
-        # Get set of episode IDs that have pending/running jobs (for "queued" display)
-        episode_ids = [ep.id for ep in episodes]
-        queued_episode_ids = set()
-        for ep_id in episode_ids:
-            if job_repo.has_pending_job(ep_id, JobType.TRANSCRIPT_DOWNLOAD):
-                queued_episode_ids.add(ep_id)
-            elif job_repo.has_pending_job(ep_id, JobType.DOWNLOAD):
-                queued_episode_ids.add(ep_id)
+        # Episodes with an open job keep their own state until a worker starts it.
+        queued_episode_ids = {
+            episode.id
+            for episode in episodes
+            if any(
+                job_repo.has_pending_job(episode.id, job_type)
+                for job_type in (JobType.TRANSCRIPT_DOWNLOAD, JobType.DOWNLOAD, JobType.TRANSCRIBE)
+            )
+        }
+
+        working_by_episode = {
+            entry["episode"].id: entry for entry in build_working_now(collect_worker_data(conn))
+        }
 
         feed_items = []
         action_map = {
-            EpisodeStatus.NEW: ("download", "Download Audio"),
-            EpisodeStatus.AWAITING_TRANSCRIPT: ("download", "Download Audio"),
-            EpisodeStatus.NEEDS_AUDIO: ("download", "Download Audio"),
-            EpisodeStatus.AUDIO_READY: ("transcribe", "Queue Transcription"),
+            EpisodeStatus.NEW: ("download", "Download audio"),
+            EpisodeStatus.AWAITING_TRANSCRIPT: ("download", "Download audio"),
+            EpisodeStatus.NEEDS_AUDIO: ("download", "Download audio"),
+            EpisodeStatus.AUDIO_READY: ("transcribe", "Transcribe"),
             EpisodeStatus.FAILED: ("retry", "Retry"),
         }
         for episode in episodes:
             display_status = (
                 "queued"
-                if episode.id in queued_episode_ids and episode.status == EpisodeStatus.NEW
+                if episode.id in queued_episode_ids and episode.status in action_map
                 else episode.status.value
             )
             action, action_label = action_map.get(episode.status, (None, None))
@@ -576,10 +600,9 @@ def feed_detail(
             feed_items.append(
                 {
                     "episode": episode,
-                    "feed_title": feed.display_title,
-                    "feed_image_url": feed.image_url,
                     "summary": episode_excerpt(episode.description),
                     "display_status": display_status,
+                    "working": working_by_episode.get(episode.id),
                     "is_queued": episode.id in queued_episode_ids,
                     "has_external_transcript": bool(
                         episode.transcript_url or episode.pocketcasts_transcript_url
@@ -609,7 +632,7 @@ def feed_detail(
             "query": q or "",
             "status_filter": status or "",
             "statuses": [s.value for s in EpisodeStatus],
-            "transcript_stats": transcript_stats,
+            "source_counts": source_counts,
             "feed_status_counts": feed_status_counts,
             "queued_episode_ids": queued_episode_ids,
             "needs_transcription_count": needs_transcription_count,
@@ -625,7 +648,7 @@ def episode_detail(
     episode_id: int,
     # Back navigation params
     back: str | None = None,  # "episodes", "search", "feed", or None
-    back_url: str | None = None,  # Full URL to return to (for search with query)
+    back_url: str | None = None,  # Path to return to (for search with query)
     # Legacy feed back params (for backwards compatibility)
     q: str | None = None,
     status: str | None = None,
@@ -649,30 +672,31 @@ def episode_detail(
             )
 
         feed = feed_repo.get_by_id(episode.feed_id)
+        working = next(
+            (
+                entry
+                for entry in build_working_now(collect_worker_data(conn))
+                if entry["episode"].id == episode.id
+            ),
+            None,
+        )
 
-    # Read transcript content if available
-    transcript_content = None
-    if episode.transcript_path:
-        try:
-            from pathlib import Path
-
-            transcript_content = Path(episode.transcript_path).read_text()
-        except Exception:
-            pass
-
-    # Get current model for retranscribe comparison
+    transcript_content = _read_transcript(episode.transcript_path)
     settings = get_settings()
-    current_model = settings.whisper_model
 
     # Build back link info
-    back_label = f"Back to {feed.display_title}"
+    back_label = feed.display_title
     back_href = f"/feeds/{feed.id}"
 
+    # The value ends up in an href, so nothing but a path of this app is taken.
+    if back_url and (not back_url.startswith("/") or back_url.startswith("//")):
+        back_url = None
+
     if back == "episodes":
-        back_label = "Back to Episodes"
+        back_label = "Episodes"
         back_href = back_url if back_url else "/episodes"
     elif back == "search":
-        back_label = "Back to Search"
+        back_label = "Search"
         back_href = back_url if back_url else "/search"
     elif back == "feed" or q or status or page != 1:
         # Build feed URL with params
@@ -696,7 +720,8 @@ def episode_detail(
             "episode": episode,
             "feed": feed,
             "transcript_content": transcript_content,
-            "current_model": current_model,
+            "word_count": count_transcript_words(transcript_content) if transcript_content else 0,
+            "working": working,
             "back_label": back_label,
             "back_href": back_href,
             # Empty unless the operator configured vimmary; the template hides
@@ -759,8 +784,6 @@ def queue_page_redirect(request: Request, status: str | None = None):
 @router.get("/admin/queue", response_class=HTMLResponse)
 def admin_queue_page(request: Request, status: str | None = None):
     """Admin queue management page for viewing and managing all jobs."""
-    from datetime import datetime
-
     from cast2md.config.settings import get_settings
     from cast2md.db.models import JobStatus
 
@@ -770,6 +793,8 @@ def admin_queue_page(request: Request, status: str | None = None):
         job_repo = JobRepository(conn)
         episode_repo = EpisodeRepository(conn)
         feed_repo = FeedRepository(conn)
+
+        worker_data = collect_worker_data(conn)
 
         # Get job counts
         job_counts = job_repo.count_by_status()
@@ -811,11 +836,18 @@ def admin_queue_page(request: Request, status: str | None = None):
                 }
             )
 
+    names = worker_names(worker_data.nodes)
+    for item in job_list:
+        node_id = item["job"].assigned_node_id
+        started = item["job"].started_at is not None
+        item["worker"] = names.get(node_id, node_id) if node_id or started else None
+
     return templates.TemplateResponse(
         request,
         "queue.html",
         {
             "request": request,
+            "workers": build_workers(worker_data, get_worker_manager().get_status()),
             "jobs": job_list,
             "job_counts": job_counts,
             "stuck_count": stuck_count,
@@ -1002,7 +1034,6 @@ def transcript_search_page(
         "total_segments": 0,
         "indexed_episodes": 0,
         "embedded_episodes": 0,
-        "total_embeddings": 0,
     }
     feeds = []
     actual_mode = mode
@@ -1022,7 +1053,6 @@ def transcript_search_page(
             "total_segments": search_repo.get_indexed_count(),
             "indexed_episodes": len(search_repo.get_indexed_episodes()),
             "embedded_episodes": len(search_repo.get_embedded_episodes()),
-            "total_embeddings": search_repo.get_embedding_count(),
         }
 
         # Perform hybrid search if query provided
@@ -1047,35 +1077,29 @@ def transcript_search_page(
                 episode = episodes_by_id.get(result.episode_id)
                 if not episode:
                     continue
-                timestamp = None if result.segment_start < 0 else int(result.segment_start)
-                excerpt = result.text or episode.description or ""
-                if result.episode_id not in grouped:
-                    grouped[result.episode_id] = {
+                item = grouped.setdefault(
+                    result.episode_id,
+                    {
                         "episode": episode,
                         "feed_title": result.feed_title,
                         "feed_image_url": feed_images.get(result.feed_id),
-                        "summary": highlight_query(excerpt, q),
-                        "summary_safe": True,
-                        "speaker": result.speaker,
-                        "source_label": (
-                            "title" if result.result_type == "episode" else result.match_type
-                        ),
-                        "first_timestamp": timestamp,
-                        "more_matches": [],
-                    }
-                elif len(grouped[result.episode_id]["more_matches"]) < 2:
-                    minutes, seconds = divmod(timestamp or 0, 60)
-                    grouped[result.episode_id]["more_matches"].append(
+                        "matches": [],
+                    },
+                )
+                if len(item["matches"]) < MAX_MATCHES_PER_EPISODE:
+                    # A negative start is a match in the title or the show notes.
+                    in_transcript = result.segment_start >= 0
+                    excerpt = result.text if in_transcript else episode.description
+                    item["matches"].append(
                         {
-                            "timestamp": f"{minutes:02d}:{seconds:02d}",
-                            "text": strip_html(excerpt)[:180],
+                            "seconds": int(result.segment_start) if in_transcript else None,
                             "speaker": result.speaker,
+                            "html": highlight_query(episode_excerpt(excerpt, 320), q),
                         }
                     )
             search_items = list(grouped.values())
         else:
             # No query - show recent transcripts for empty state
-            # Fetch enough cards for horizontal scroll on large screens
             recent_transcripts = episode_repo.get_recent_transcribed_episodes(limit=10)
 
     return templates.TemplateResponse(

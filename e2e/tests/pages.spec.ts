@@ -49,3 +49,38 @@ for (const [path, heading] of [
     await expect(page.getByRole("heading", { name: heading, level: 1 })).toBeVisible();
   });
 }
+
+test("a position inside a passage opens the transcript there", async ({ page }) => {
+  await page.goto("/feeds");
+  await page.getByRole("link", { name: "Fixture Engineering" }).first().click();
+  await page.getByRole("link", { name: "Consensus Without Tears" }).first().click();
+  await page.goto(`${new URL(page.url()).pathname}?t=100`);
+  await expect(page.locator(".cue.is-hit")).toContainText("A replicated log is only useful");
+});
+
+test("saving the settings sends only what was changed", async ({ page }) => {
+  await page.goto("/admin/settings?tab=transcription");
+  await expect(page.getByLabel("Whisper Backend")).toBeVisible();
+  let sent: Record<string, string> = {};
+  // Answered here, so the instance keeps its settings.
+  await page.route("**/api/settings", async (route) => {
+    if (route.request().method() !== "PUT") return route.continue();
+    sent = route.request().postDataJSON().settings;
+    await route.fulfill({ json: { message: "saved" } });
+  });
+  await page.getByLabel("Whisper Backend").selectOption("mlx");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByText("saved")).toBeVisible();
+  expect(sent).toEqual({ whisper_backend: "mlx" });
+});
+
+test("the add dialog shows why a feed was refused", async ({ page }) => {
+  await page.goto("/episodes");
+  await page.getByRole("button", { name: "Add feed" }).first().click();
+  await page.route("**/api/feeds", (route) =>
+    route.fulfill({ status: 400, json: { detail: "Not a podcast feed" } }),
+  );
+  await page.getByLabel("Podcast name, RSS URL or Apple Podcasts link").fill("https://example.invalid/a.xml");
+  await page.getByRole("button", { name: "Add podcast from URL" }).click();
+  await expect(page.getByText("Not a podcast feed")).toBeVisible();
+});

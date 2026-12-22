@@ -1,59 +1,24 @@
-# Web UI Workflow
+# Web UI
 
-## Feed Episode List (feed_detail.html)
+`docs/development/ui-guidelines.md` has the design rules. What the code does not
+show at a glance:
 
-The episode list uses a **transcript-first** approach with real-time status updates:
-
-### Button Behavior
-
-| Episode Status | Button | Action |
-|----------------|--------|--------|
-| `new` | "Get Transcript" | Queues `TRANSCRIPT_DOWNLOAD` job |
-| `awaiting_transcript` | "Download Audio" | Queues `DOWNLOAD` job |
-| `needs_audio` | "Download Audio" | Queues `DOWNLOAD` job |
-| `audio_ready` | "Transcribe" | Queues `TRANSCRIBE` job (Whisper) |
-| `failed` | "Retry" | Queues `DOWNLOAD` job |
-| `downloading`, `transcribing` | "..." (disabled) | No action, status shown in badge |
-| `completed` | (none) | Link to episode detail |
-
-### Transcript Download Flow
-
-1. User clicks "Get Transcript" → `POST /api/queue/episodes/{id}/transcript-download`
-2. Button becomes disabled ("..."), status badge shows "queued"
-3. Worker tries Podcast20Provider, then PocketCastsProvider
-4. If found: episode marked `completed`, button becomes link to detail
-5. If not found: episode becomes `awaiting_transcript` or `needs_audio`, button shows "Download Audio"
-
-When no external transcript is available, the button changes to "Download Audio" which queues the full audio download + Whisper transcription pipeline.
-
-### Real-time Status Updates
-
-The feed page polls `/api/feeds/{id}/episodes` every 2 seconds while jobs are in progress:
-
-- `startStatusPolling()` - Starts interval timer
-- `stopStatusPolling()` - Stops when all visible episodes are in a stable state (completed/failed/new/needs_audio)
-- `pollEpisodeStatus()` - Fetches current status and updates DOM
-- `updateEpisodeRow()` - Updates badge, checkbox, and action button
-
-Polling uses visible episode IDs from DOM (not template-rendered array) to handle pagination correctly.
-
-### Batch Operations
-
-- "Get All Transcripts" button queues all new episodes via `POST /api/queue/batch/feed/{id}/transcript-download`
-
-## Episode Detail Page (episode_detail.html)
-
-Shows full episode info with transcript viewer and manual action buttons:
-
-| Status | Available Actions |
-|--------|-------------------|
-| `new` | "Try Transcript Download", "Download Audio" |
-| `awaiting_transcript` | "Download Audio" |
-| `needs_audio` | "Download Audio" |
-| `audio_ready` | "Queue Transcription" |
-| `completed` | "Delete Audio" (if audio exists), "Download Audio" (if deleted) |
-| `failed` | "Retry" |
-
-## Tooltips
-
-Use one tooltip pattern: the square `.tip` CSS bubble with a `title` attribute. The attribute keeps the accessible text and `.tip::after` renders the visual treatment. Do not add another tooltip implementation.
+- `static/cast2md.js` wires pages through attributes: `data-action="DELETE /api/…"`
+  sends the request and reloads; `data-confirm`, `data-confirm-title`,
+  `data-confirm-button` and `data-danger` put a dialog in front of it.
+  `data-menu` opens a menu, `data-dialog` a dialog. Use these before writing a
+  handler.
+- The node UI (`src/cast2md/node/templates/`) imports `_icons.html` from here
+  and loads the same stylesheet and script. A template it imports must not use
+  the server's filters or globals.
+- **"queued" is not an episode state.** An episode keeps its state until a
+  worker starts the job; the page derives "queued" from the open job.
+  `feed_detail.html` keeps the earlier state in `data-queued-from`, so that a
+  poll does not take the chip away again.
+- The feed page polls `/api/episodes/{id}` for the rows that have a job, not
+  the episode list: the list is paginated differently.
+- The button labels of an episode exist twice, in `views.py` (first render) and
+  in `ACTIONS` in `feed_detail.html` (after a poll).
+- "Download audio", "Retry" and "Get all transcripts" call `/process`: audio
+  first, then transcription. Only "Look for a transcript" on the episode page
+  calls `/transcript-download`.

@@ -1,669 +1,381 @@
 {% extends "base.html" %}
+{% from "_icons.html" import icon, status_chip %}
+{% from "_macros.html" import bar, cover, open_count, pager, pipeline, source_list, state_note %}
 
 {% block title %}{{ feed.display_title }} - cast2md{% endblock %}
-{% block nav_active %}feeds{% endblock %}
-{% from "_macros.html" import episode_row, pipeline %}
+
+{% set filter_query = ['q=' ~ query|urlencode if query else '', 'status=' ~ status_filter if status_filter else '']|select|join('&') %}
+{% set page_query = [filter_query, 'per_page=' ~ per_page]|select|join('&') %}
+{% set back = '?back=feed&q=' ~ query|urlencode ~ '&status=' ~ status_filter ~ '&per_page=' ~ per_page ~ '&page=' ~ page %}
+{% set running_count = feed_status_counts.get('downloading', 0) + feed_status_counts.get('transcribing', 0) %}
 
 {% block content %}
-<div class="page-x"><a class="btn btn-ghost compact" href="/feeds">← Back to feeds</a></div>
-<header class="page-head feed-head">
-    {% if feed.image_url %}<img class="artwork" src="{{ feed.image_url }}" alt="">{% endif %}
-    <div class="page-head-main">
-        <div class="kick">Podcast · {{ total_all }} episodes · polled {{ feed.last_polled.strftime('%Y-%m-%d %H:%M') if feed.last_polled else 'never' }}</div>
-        <h1>{{ feed.display_title }}</h1>
-        {% if feed.author %}<div class="meta">{{ feed.author }}</div>{% endif %}
+<div class="heavy">
+    <div class="headrow">
+        <nav class="crumb" aria-label="Breadcrumb"><a href="/feeds">{{ icon('left', 14) }}Feeds</a></nav>
+        <div class="actions">
+            <button type="button" class="btn" data-action="POST /api/feeds/{{ feed.id }}/refresh">{{ icon('refresh', 14) }}Refresh</button>
+            <button type="button" class="btn" onclick="queueAll('process', ['new', 'needs_audio'], 'Downloads the audio of every open episode in this feed and transcribes it.', 'Get all transcripts')"{% if not needs_transcription_count %} disabled{% endif %}>{{ icon('queue', 14) }}Get all transcripts</button>
+            <div class="menu-wrap">
+                <button type="button" class="btn btn-icon" aria-label="More actions" aria-haspopup="menu" aria-expanded="false" data-menu>{{ icon('dots') }}</button>
+                <div class="pop menu" role="menu" hidden>
+                    <button type="button" class="menu-item" role="menuitem" data-dialog="editTitleDialog">{{ icon('pencil') }}Rename</button>
+                    {% if feed.link %}<a class="menu-item" role="menuitem" href="{{ feed.link }}" target="_blank" rel="noopener">{{ icon('external') }}Podcast website</a>{% endif %}
+                    <div class="menu-sep"></div>
+                    <button type="button" class="menu-item is-danger" role="menuitem" data-dialog="deleteFeedDialog">{{ icon('trash') }}Delete feed</button>
+                </div>
+            </div>
+        </div>
     </div>
-    <div class="page-head-actions">
-        <button class="btn btn-secondary" type="button" onclick="queueAllDownloads({{ feed.id }})">Get All Transcripts</button>
-        <button class="btn btn-ghost" type="button" onclick="refreshFeed({{ feed.id }})">Refresh</button>
-        <button class="btn btn-ghost" type="button" onclick="document.getElementById('editTitleModal').showModal()">Settings</button>
-        <button class="btn btn-danger" type="button" onclick="document.getElementById('deleteFeedDialog').showModal()">Delete</button>
+    <div class="feedhead">
+        {{ cover(feed.image_url, 'is-lg') }}
+        <div>
+            <h1 class="title">{{ feed.display_title }}</h1>
+            {% if feed.description %}<p>{{ feed.description|episode_excerpt }}</p>{% endif %}
+        </div>
     </div>
-</header>
-
-<section class="hero">
-    <div><div class="kick">Episodes</div><div class="value">{{ total_all }}</div></div>
-    <div><div class="kick">Transcribed</div><div class="value">{{ feed_status_counts.get('completed', 0) }}</div></div>
-    <div><div class="kick">Queued</div><div class="value">{{ needs_transcription_count + audio_ready_count }}</div></div>
-    <div><div class="kick">Failed</div><div class="value accent">{{ feed_status_counts.get('failed', 0) }}</div></div>
-</section>
-
-<div class="feed-summary reading-col">
-    {{ pipeline(feed_status_counts, feed.display_title) }}
-<div class="filters source-tags">
-    {% if transcript_stats.podcast20 > 0 %}<span class="tag tag-neutral">publisher {{ transcript_stats.podcast20 }}</span>{% endif %}
-    {% if transcript_stats.pocketcasts > 0 %}<span class="tag tag-neutral">pocketcasts {{ transcript_stats.pocketcasts }}</span>{% endif %}
-    {% if transcript_stats.whisper_only > 0 %}<span class="tag tag-neutral">whisper {{ transcript_stats.whisper_only }}</span>{% endif %}
-    {% if permanent_failure_count > 0 %}<span class="meta">{{ permanent_failure_count }} permanently failed · <a href="?status=failed">show</a></span>{% endif %}
-</div>
 </div>
 
-<dialog id="deleteFeedDialog" class="dialog">
-    <section class="section">
-        <header>
-            <button class="btn btn-ghost btn-icon" type="button" aria-label="Close" onclick="this.closest('dialog').close()"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
-            <h3>Delete Feed</h3>
-        </header>
-        <p>Are you sure you want to delete <strong>{{ feed.display_title }}</strong>?</p>
-        <p>This will remove all {{ total_all }} episodes from the database. Files will be moved to trash and automatically deleted after 30 days.</p>
-        <label>
-            Type <strong>delete</strong> to confirm
-            <input class="input" type="text" id="deleteConfirmInput" placeholder="delete" autocomplete="off">
-        </label>
-        <footer>
-            <button type="button" class="btn btn-secondary" onclick="this.closest('dialog').close()">Cancel</button>
-            <button type="button" class="btn btn-danger" id="deleteConfirmBtn" onclick="confirmDeleteFeed()" disabled>Delete Feed</button>
-        </footer>
-    </section>
-</dialog>
-
-<dialog id="editTitleModal" class="dialog">
-    <section class="section">
-        <header>
-            <button class="btn btn-ghost btn-icon" type="button" aria-label="Close" onclick="this.closest('dialog').close()"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
-            <h3>Edit Feed Title</h3>
-        </header>
-        <form onsubmit="saveFeedTitle(event)">
-            <label>
-                Original RSS Title
-                <input class="input" value="{{ feed.title }}" disabled>
-            </label>
-            <label>
-                Custom Title (leave blank to use RSS title)
-                <input class="input" type="text" id="customTitleInput" value="{{ feed.custom_title or '' }}" placeholder="{{ feed.title }}">
-            </label>
-            <footer>
-                <button type="button" class="btn btn-secondary" onclick="this.closest('dialog').close()">Cancel</button>
-                <button class="btn btn-primary" type="submit">Save</button>
-            </footer>
-        </form>
-    </section>
-</dialog>
-
-<details class="disclose">
-    <summary class="kick">Batch operations</summary>
-    <div class="disclose-body">
-        <div class="batch-select actions">
-            <label class="cluster compact"><input class="check" type="checkbox" id="selectAll" onchange="toggleSelectAll()"> Select visible</label>
-            <span class="meta"><span id="selectedCount">0</span> selected</span>
-            <button class="btn btn-secondary compact" type="button" id="queueSelectedBtn" onclick="queueSelected()" hidden>Queue Selected</button>
-        </div>
-        <div>
-            <strong>Batch Queue:</strong>
-            <div>
-                <label>Position</label>
-                <input class="input" type="number" id="posFrom" placeholder="From" min="1">
-                <span>-</span>
-                <input class="input" type="number" id="posTo" placeholder="To" min="1">
-                <button class="btn btn-ghost" onclick="queueByPosition({{ feed.id }})">Queue</button>
-            </div>
-            <div>
-                <label>Date</label>
-                <input class="input" type="date" id="dateFrom">
-                <span>-</span>
-                <input class="input" type="date" id="dateTo">
-                <button class="btn btn-ghost" onclick="queueByDate({{ feed.id }})">Queue</button>
-            </div>
-            {% if needs_transcription_count > 0 %}
-            <button class="btn btn-ghost" onclick="queueAllDownloads({{ feed.id }})">Download & Transcribe All ({{ needs_transcription_count }})</button>
-            {% endif %}
-            {% if audio_ready_count > 0 %}
-            <button class="btn btn-ghost" onclick="queueAllTranscribe({{ feed.id }})">Transcribe All Audio Ready ({{ audio_ready_count }})</button>
-            {% endif %}
+<div class="cols">
+    <div class="main">
+        <div class="toolbar">
+            <nav class="seg" aria-label="Status">
+                {% for value, label in [('', 'All'), ('completed', 'Done'), ('new', 'Queued'), ('failed', 'Failed')] %}<a class="seg-opt" href="?{{ ['q=' ~ query|urlencode if query else '', 'status=' ~ value if value else '', 'per_page=' ~ per_page]|select|join('&') }}"{% if status_filter == value %} aria-current="true"{% endif %}>{{ label }}</a>{% endfor %}
+            </nav>
+            <form class="search" role="search">
+                <input class="input" type="search" name="q" id="searchInput" aria-label="Search this feed" placeholder="Search this feed" value="{{ query }}">
+                {% if status_filter %}<input type="hidden" name="status" value="{{ status_filter }}">{% endif %}
+                <input type="hidden" name="per_page" value="{{ per_page }}">
+            </form>
         </div>
 
-        <div>
-            <strong>Export:</strong>
-            <div>
-                <select class="select" id="exportFormat">
+        {% if query or status_filter %}<p class="muted">{{ '{:,}'.format(total) }} episode{{ '' if total == 1 else 's' }} · <a href="?per_page={{ per_page }}">Show all</a></p>{% endif %}
+
+        {% if feed_items %}
+        {% if feed_items|rejectattr('checkbox_disabled')|list %}
+        <div class="selbar">
+            <label><input class="check" type="checkbox" id="selectAll" onchange="toggleSelectAll()"><span id="selectedCount">Select all on this page</span></label>
+            <button class="btn btn-primary" type="button" id="queueSelectedBtn" onclick="queueSelected()" hidden>Queue selected</button>
+        </div>
+        {% endif %}
+
+        {% for month, group in feed_items|groupby_month %}
+        <section class="day">
+            <h2 class="rule-label">{{ month }}</h2>
+            {% for item in group %}
+            {% set ep = item.episode %}
+            {% set state = item.display_status %}
+            <div class="ep episode-row" data-episode-id="{{ ep.id }}" data-status="{{ state }}"{% if state == 'queued' %} data-queued-from="{{ ep.status.value }}"{% endif %}>
+                <input class="check episode-checkbox" type="checkbox" value="{{ ep.id }}" aria-label="Select {{ ep.title }}" onchange="updateSelectedCount()"{% if item.checkbox_disabled %} disabled{% endif %}>
+                <div>
+                    <div class="meta">{% if ep.published_at %}{{ ep.published_at.day }} {{ ep.published_at.strftime('%B') }}{% else %}Undated{% endif %}{% if ep.duration_seconds %} · {{ ep.duration_seconds|duration }}{% endif %}<span class="episode-source">{% if state == 'completed' and ep.transcript_source %} · {{ ep.transcript_source|source_label }}{% endif %}</span></div>
+                    <h3><a href="/episodes/{{ ep.id }}{{ back }}">{{ ep.title }}</a></h3>
+                    {% if item.summary %}<p>{{ item.summary }}</p>{% endif %}
+                    <p class="episode-note"{% if state == 'completed' %} hidden{% endif %}>{% if state == 'failed' and ep.error_message %}{{ ep.error_message }}{% else %}{{ state_note(state, item.working) }}{% endif %}</p>
+                </div>
+                <div class="side">
+                    <span class="episode-status">{% if state in ['queued', 'downloading', 'transcribing', 'failed'] %}{{ status_chip(state) }}{% endif %}</span>
+                    <span class="episode-action">{% if item.action %}<button type="button" class="btn" data-episode-action="{{ item.action }}">{{ item.action_label }}</button>{% endif %}</span>
+                </div>
+            </div>
+            {% endfor %}
+        </section>
+        {% endfor %}
+
+        {{ pager(page, total_pages, page_query, older='Older') }}
+        <div class="toolbar pager">
+            <span class="muted">Episodes per page</span>
+            <nav class="seg" aria-label="Episodes per page">{% for value in valid_per_page %}<a class="seg-opt" href="?{{ [filter_query, 'per_page=' ~ value]|select|join('&') }}" data-per-page="{{ value }}"{% if per_page == value %} aria-current="true"{% endif %}>{{ value }}</a>{% endfor %}</nav>
+        </div>
+        {% else %}
+        <section class="blank">
+            {% if query or status_filter %}
+            <div class="label">No match</div>
+            <h3>No episode here.</h3>
+            <div class="actions"><a class="btn" href="?per_page={{ per_page }}">Show all episodes</a></div>
+            {% else %}
+            <div class="label">Episodes</div>
+            <h3>No episodes yet.</h3>
+            <p class="lede">The feed has not been read, or it lists nothing.</p>
+            <div class="actions"><button type="button" class="btn btn-primary" data-action="POST /api/feeds/{{ feed.id }}/refresh">Refresh</button></div>
+            {% endif %}
+        </section>
+        {% endif %}
+    </div>
+
+    <aside class="rail">
+        <section>
+            <h2 class="label">Progress</h2>
+            <dl class="figures">
+                <div><dt>Episodes</dt><dd>{{ '{:,}'.format(total_all) }}</dd></div>
+                <div><dt>Transcribed</dt><dd>{{ '{:,}'.format(feed_status_counts.get('completed', 0)) }}</dd></div>
+            </dl>
+            {{ pipeline(feed_status_counts) }}
+            <div class="keys"><span>{{ running_count }} running</span><span>{{ open_count(feed_status_counts) }} open</span><span>{{ feed_status_counts.get('failed', 0) }} failed</span></div>
+            {% if permanent_failure_count %}<p class="meta">{{ permanent_failure_count }} failed for good and hidden from the list. <a href="?status=failed">Show</a></p>{% endif %}
+        </section>
+        {% if source_counts %}<section><h2 class="label">Sources</h2>{{ source_list(source_counts) }}</section>{% endif %}
+        {% if audio_ready_count %}
+        <section>
+            <h2 class="label">Audio without transcript</h2>
+            <button type="button" class="btn" onclick="queueAll('transcribe', ['audio_ready'], 'Queues every episode of this feed whose audio is downloaded.', 'Transcribe all')">Transcribe all {{ audio_ready_count }}</button>
+        </section>
+        {% endif %}
+        <section>
+            <h2 class="label">Queue a range</h2>
+            <form class="range" id="rangeForm">
+                <div class="seg" role="radiogroup" aria-label="Range type">
+                    <label class="seg-opt"><input type="radio" name="kind" value="position" checked>By position</label>
+                    <label class="seg-opt"><input type="radio" name="kind" value="date">By date</label>
+                </div>
+                <div class="range-row" data-kind="position">
+                    <input class="input" type="number" name="position_from" min="1" aria-label="From position" placeholder="From">
+                    <input class="input" type="number" name="position_to" min="1" aria-label="To position" placeholder="To">
+                    <button class="btn">Queue</button>
+                </div>
+                <div class="range-row is-dates" data-kind="date" hidden>
+                    <input class="input" type="date" name="date_from" aria-label="From date">
+                    <input class="input" type="date" name="date_to" aria-label="To date">
+                    <button class="btn">Queue</button>
+                </div>
+            </form>
+        </section>
+        <section>
+            <h2 class="label">Export all</h2>
+            <form class="inline-form" action="/api/feeds/{{ feed.id }}/export">
+                <select class="select" name="format" aria-label="Format">
                     <option value="md">Markdown (.md)</option>
-                    <option value="txt">Plain Text (.txt)</option>
-                    <option value="srt">SRT Subtitles (.srt)</option>
+                    <option value="txt">Plain text (.txt)</option>
+                    <option value="srt">SRT subtitles (.srt)</option>
                     <option value="vtt">WebVTT (.vtt)</option>
                     <option value="json">JSON (.json)</option>
                 </select>
-                <a id="exportLink" href="/api/feeds/{{ feed.id }}/export?format=md" role="button" class="btn btn-ghost">Download All (ZIP)</a>
-            </div>
-        </div>
-
-    </div>
-</details>
-
-<div class="reading-col feed-library">
-    <form id="searchForm" method="get" class="feed-filter-form">
-        <label class="search-field" for="searchInput"><span class="visually-hidden">Search episodes</span><input class="input" type="text" name="q" id="searchInput" placeholder="Search episodes…" value="{{ query }}"></label>
-        <input type="hidden" name="status" value="{{ status_filter }}">
-        <input type="hidden" name="per_page" value="{{ per_page }}">
-    </form>
-    <nav class="filters library-chips" aria-label="Episode filters">
-        {% for value, label in [('', 'All'), ('completed', 'Completed'), ('new', 'Queued'), ('failed', 'Failed')] %}
-        <a class="chip" href="?{% if query %}q={{ query|urlencode }}&amp;{% endif %}{% if value %}status={{ value }}&amp;{% endif %}per_page={{ per_page }}" {% if status_filter == value %}aria-current="true"{% endif %}>{{ label }}</a>
-        {% endfor %}
-        {% if query or status_filter %}<span class="meta">{{ total }} results · <a href="?per_page={{ per_page }}">clear</a></span>{% endif %}
-    </nav>
-
-    {% if feed_items %}
-    <div class="media-stream feed-episode-stream">
-        {% set groups = namespace(current='') %}
-        {% for item in feed_items %}
-            {% set month = item.episode.published_at.strftime('%B %Y') if item.episode.published_at else 'Undated' %}
-            {% if month != groups.current %}{% if not loop.first %}</div>{% endif %}<div class="date-band">{{ month }}</div><div class="date-group">{% set groups.current = month %}{% endif %}
-            {% set ep_params = ('?back=feed&q=' ~ query|urlencode ~ '&status=' ~ status_filter ~ '&per_page=' ~ per_page ~ '&page=' ~ page) %}
-            {{ episode_row(item, show_artwork=false, show_feed=false, feed_mode=true, href='/episodes/' ~ item.episode.id ~ ep_params) }}
-        {% endfor %}</div>
-    </div>
-    {% else %}
-    <section class="empty empty-reading"><div class="kick">Episodes</div><h3>No episodes found.</h3><p>{% if query or status_filter %}Try clearing the current filters.{% else %}Refresh this feed to fetch its episodes.{% endif %}</p></section>
-    {% endif %}
+                <button class="btn">{{ icon('download', 14) }}ZIP</button>
+            </form>
+        </section>
+    </aside>
 </div>
 
-{% if total_pages > 0 %}
-{% set base_query = ('q=' ~ query|urlencode ~ '&') if query else '' %}
-{% set base_status = ('status=' ~ status_filter ~ '&') if status_filter else '' %}
-<nav class="reading-pagination reading-col" aria-label="Episode pages">
-    <span class="cluster">
-        {% if page > 1 %}<a class="btn btn-ghost compact" href="?{{ base_query }}{{ base_status }}per_page={{ per_page }}&amp;page={{ page - 1 }}">← Previous</a>{% endif %}
-        <span class="meta num">Page {{ page }} of {{ total_pages }}</span>
-        {% if page < total_pages %}<a class="btn btn-ghost compact" href="?{{ base_query }}{{ base_status }}per_page={{ per_page }}&amp;page={{ page + 1 }}">Next →</a>{% endif %}
-    </span>
-    <span class="seg spacer" aria-label="Items per page">
-        {% for pp in valid_per_page %}<a class="seg-opt" href="?{{ base_query }}{{ base_status }}per_page={{ pp }}" {% if per_page == pp %}aria-current="true"{% endif %}>{{ pp }}</a>{% endfor %}
-    </span>
-</nav>
-{% endif %}
+<dialog id="editTitleDialog" class="dialog" aria-labelledby="editTitleHeading">
+    <form id="editTitleForm">
+        <h2 class="dialog-title" id="editTitleHeading">Rename feed</h2>
+        <div class="field">
+            <label for="customTitleInput">Title</label>
+            <input class="input" id="customTitleInput" value="{{ feed.custom_title or '' }}" placeholder="{{ feed.title }}" autocomplete="off">
+            <p class="field-hint">Leave it empty to use the title from the feed.</p>
+        </div>
+        <div class="dialog-actions">
+            <button class="btn btn-primary">Save</button>
+            <button type="button" class="btn" data-close>Cancel</button>
+        </div>
+    </form>
+</dialog>
+
+<dialog id="deleteFeedDialog" class="dialog" aria-labelledby="deleteFeedHeading">
+    <form id="deleteFeedForm">
+        <h2 class="dialog-title" id="deleteFeedHeading">Delete {{ feed.display_title }}?</h2>
+        <p class="dialog-body">Its {{ '{:,}'.format(total_all) }} episodes are removed from the database. The files move to the trash folder and are deleted after 30 days. The app cannot restore them.</p>
+        <div class="field">
+            <label for="deleteConfirmInput">Type “delete” to confirm</label>
+            <input class="input" id="deleteConfirmInput" autocomplete="off">
+        </div>
+        <div class="dialog-actions">
+            <button class="btn btn-danger" id="deleteConfirmBtn" disabled>Delete feed</button>
+            <button type="button" class="btn" data-close>Cancel</button>
+        </div>
+    </form>
+</dialog>
 {% endblock %}
 
 {% block scripts %}
-<script>
-// Polling state
-let pollingInterval = null;
+{# The chips and notes the status poll puts into a row, rendered by the macros the page itself uses. #}
+{% for state in ['queued', 'downloading', 'transcribing', 'failed', 'new', 'awaiting_transcript', 'needs_audio', 'audio_ready'] %}
+<template data-state="{{ state }}"><span class="episode-status">{% if state in ['queued', 'downloading', 'transcribing', 'failed'] %}{{ status_chip(state) }}{% endif %}</span><p class="episode-note">{{ state_note(state) }}</p></template>
+{% endfor %}
+<script type="module">
+const FEED_ID = {{ feed.id }};
+const ACTIONS = {
+    new: ['download', 'Download audio'],
+    awaiting_transcript: ['download', 'Download audio'],
+    needs_audio: ['download', 'Download audio'],
+    audio_ready: ['transcribe', 'Transcribe'],
+    failed: ['retry', 'Retry'],
+};
 
-// Initialize: Apply stored per_page preference and load retranscribe info
-document.addEventListener('DOMContentLoaded', function() {
-    const storedPerPage = localStorage.getItem('cast2md_per_page');
-    const currentPerPage = {{ per_page }};
-    const params = new URLSearchParams(window.location.search);
+// ── Rows and the status poll ──
 
-    // If there's a stored preference and it's not already applied via URL
-    if (storedPerPage && !params.has('per_page') && parseInt(storedPerPage) !== currentPerPage) {
-        params.set('per_page', storedPerPage);
-        params.delete('page'); // Reset to page 1 when changing per_page
-        window.location.search = params.toString();
-    }
+let pollTimer = null;
 
-    // Start polling if there are queued/processing episodes
-    startStatusPolling();
-});
-
-// Poll for episode status updates
-async function pollEpisodeStatus() {
-    // Get currently visible episode IDs from the DOM
-    const visibleIds = Array.from(document.querySelectorAll('.episode-checkbox')).map(cb => parseInt(cb.value));
-    if (visibleIds.length === 0) return;
-
-    try {
-        // Fetch enough episodes to cover all visible ones
-        const response = await fetch(`/api/feeds/{{ feed.id }}/episodes?limit=${Math.max(visibleIds.length, 50)}`);
-        if (!response.ok) return;
-
-        const data = await response.json();
-        const episodeMap = new Map(data.episodes.map(ep => [ep.id, ep]));
-        let hasActiveJobs = false;
-
-        for (const epId of visibleIds) {
-            const ep = episodeMap.get(epId);
-            if (!ep) continue;
-
-            const row = document.querySelector(`.episode-row[data-episode-id="${epId}"]`);
-            if (!row) continue;
-
-            const currentStatus = row.dataset.status || '';
-
-            // Check if status changed
-            // Update unless we show 'queued' and API still shows 'new' (job not started yet)
-            if (currentStatus !== ep.status) {
-                if (!(currentStatus === 'queued' && ep.status === 'new')) {
-                    updateEpisodeRow(row, ep);
-                }
-            }
-
-            // Track if there are still active jobs (only downloading/transcribing need polling)
-            if (['downloading', 'transcribing'].includes(ep.status) ||
-                currentStatus === 'queued') {
-                hasActiveJobs = true;
-            }
-        }
-
-        // Stop polling if no active jobs
-        if (!hasActiveJobs && pollingInterval) {
-            clearInterval(pollingInterval);
-            pollingInterval = null;
-        }
-    } catch (error) {
-        console.error('Polling error:', error);
-    }
-}
-
-function getStatusClass(status) {
-    if (status === 'completed') return 'status-done';
-    if (['downloading', 'transcribing'].includes(status)) return 'status-running';
-    if (status === 'failed') return 'status-failed';
-    return 'status-queued';
-}
-
-function getStatusTooltip(status) {
-    const tooltips = {
-        'new': 'Ready to process',
-        'queued': 'Job queued, waiting to start',
-        'awaiting_transcript': 'Checking for external transcript',
-        'needs_audio': 'No external transcript - audio download required',
-        'downloading': 'Downloading audio...',
-        'audio_ready': 'Audio ready, waiting for transcription',
-        'transcribing': 'Transcribing with Whisper...',
-        'completed': 'Transcript available',
-        'failed': 'Processing failed'
-    };
-    return tooltips[status] || status;
-}
-
-function updateEpisodeRow(row, ep) {
-    let statusBadge = row.querySelector('.episode-status');
-    const actionsCell = row.querySelector('.episode-action-slot');
+function renderRow(row, state) {
+    row.dataset.status = state;
+    const template = document.querySelector(`template[data-state="${state}"]`);
+    const note = row.querySelector('.episode-note');
+    row.querySelector('.episode-status').innerHTML = template?.content.querySelector('.episode-status').innerHTML ?? '';
+    note.textContent = template?.content.querySelector('.episode-note').textContent ?? '';
+    note.hidden = !template;
+    const [action, label] = ACTIONS[state] || [];
+    row.querySelector('.episode-action').innerHTML = action
+        ? `<button type="button" class="btn" data-episode-action="${action}">${label}</button>` : '';
     const checkbox = row.querySelector('.episode-checkbox');
-    const wasQueued = row.dataset.isQueued === 'true';
-
-    // Determine if this is a "queued" state (job is running but episode status is still new)
-    // This happens for fast transcript downloads
-    const isQueued = wasQueued && ep.status === 'new';
-    const displayStatus = isQueued ? 'queued' : ep.status;
-
-    row.dataset.status = displayStatus;
-    if (!isQueued) row.dataset.isQueued = 'false';
-    if (displayStatus === 'completed' && statusBadge) {
-        statusBadge.remove();
-        statusBadge = null;
-    } else if (!statusBadge && displayStatus !== 'completed') {
-        statusBadge = document.createElement('span');
-        actionsCell.before(statusBadge);
-    }
-    if (statusBadge) {
-        statusBadge.className = `status ${getStatusClass(displayStatus)} episode-status`;
-        statusBadge.textContent = displayStatus;
-    }
-
-    // Update actions based on new status
-    if (isQueued) {
-        actionsCell.innerHTML = '';
-        if (checkbox) checkbox.disabled = true;
-    } else if (ep.status === 'new') {
-        actionsCell.innerHTML = `<button class="btn btn-ghost compact" onclick="downloadEpisode(${ep.id})">Download Audio</button>`;
-        if (checkbox) checkbox.disabled = false;
-    } else if (ep.status === 'awaiting_transcript') {
-        actionsCell.innerHTML = `<button class="btn btn-ghost compact" onclick="downloadEpisode(${ep.id})" title="Transcript not ready yet - download audio for Whisper instead">Download Audio</button>`;
-        if (checkbox) checkbox.disabled = true;
-    } else if (ep.status === 'needs_audio') {
-        actionsCell.innerHTML = `<button class="btn btn-ghost compact" onclick="downloadEpisode(${ep.id})" title="No external transcript available - use Whisper">Download Audio</button>`;
-        if (checkbox) checkbox.disabled = true;
-    } else if (ep.status === 'audio_ready') {
-        actionsCell.innerHTML = `<button class="btn btn-ghost compact" onclick="transcribeEpisode(${ep.id}, this)">Queue Transcription</button>`;
-        if (checkbox) checkbox.disabled = true;
-    } else if (ep.status === 'completed') {
-        actionsCell.innerHTML = '';
-        if (checkbox) checkbox.disabled = true;
-    } else if (ep.status === 'failed') {
-        actionsCell.innerHTML = `<button class="btn btn-ghost compact" onclick="retryEpisode(${ep.id})">Retry</button>`;
-        if (checkbox) checkbox.disabled = true;
-    } else {
-        // downloading, transcribing - spacer to maintain row height
-        actionsCell.innerHTML = '';
-        if (checkbox) checkbox.disabled = true;
-    }
-}
-
-function startStatusPolling() {
-    if (pollingInterval) return; // Already polling
-    pollingInterval = setInterval(pollEpisodeStatus, 2000); // Poll every 2 seconds
-}
-
-// Update export link when format changes
-document.getElementById('exportFormat').addEventListener('change', function() {
-    const format = this.value;
-    document.getElementById('exportLink').href = `/api/feeds/{{ feed.id }}/export?format=${format}`;
-});
-
-async function saveFeedTitle(event) {
-    event.preventDefault();
-    const customTitle = document.getElementById('customTitleInput').value.trim();
-
-    try {
-        const response = await fetch(`/api/feeds/{{ feed.id }}`, {
-            method: 'PATCH',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({custom_title: customTitle || null})
-        });
-
-        if (response.ok) {
-            window.location.reload();
-        } else {
-            const data = await response.json();
-            showError(data.detail);
-        }
-    } catch (error) {
-        showError(error.message);
-    }
-}
-
-// Delete confirmation input handler
-document.getElementById('deleteConfirmInput').addEventListener('input', function() {
-    document.getElementById('deleteConfirmBtn').disabled = this.value.toLowerCase() !== 'delete';
-});
-
-// Reset input when dialog closes
-document.getElementById('deleteFeedDialog').addEventListener('close', function() {
-    document.getElementById('deleteConfirmInput').value = '';
-    document.getElementById('deleteConfirmBtn').disabled = true;
-});
-
-async function confirmDeleteFeed() {
-    document.getElementById('deleteFeedDialog').close();
-
-    try {
-        const response = await fetch(`/api/feeds/{{ feed.id }}`, {method: 'DELETE'});
-        const data = await response.json();
-
-        if (response.ok) {
-            window.location.href = '/feeds';
-        } else {
-            showError(data.detail);
-        }
-    } catch (error) {
-        showError(error.message);
-    }
-}
-
-async function refreshFeed(feedId) {
-    try {
-        const response = await fetch(`/api/feeds/${feedId}/refresh`, {method: 'POST'});
-        const data = await response.json();
-
-        if (response.ok) {
-            showSuccess(data.message);
-            setTimeout(() => window.location.reload(), 1500);
-        } else {
-            showError(data.detail);
-        }
-    } catch (error) {
-        showError(error.message);
-    }
-}
-
-async function tryTranscript(episodeId, button) {
-    // Immediately update UI to show queued state
-    const row = button.closest('.episode-row');
-
-    button.disabled = true;
-    button.textContent = 'Queuing...';
-
-    try {
-        const response = await fetch(`/api/queue/episodes/${episodeId}/transcript-download`, {method: 'POST'});
-        const data = await response.json();
-
-        if (response.ok) {
-            row.dataset.status = 'queued';
-            row.dataset.isQueued = 'true';
-            // Keep button disabled to prevent layout jump
-            button.disabled = true;
-            button.textContent = '...';
-            // Start polling to see when it completes
-            startStatusPolling();
-        } else {
-            // Restore button on error
-            button.disabled = false;
-            button.textContent = 'Get Transcript';
-            showError(data.detail);
-        }
-    } catch (error) {
-        button.disabled = false;
-        button.textContent = 'Get Transcript';
-        showError(error.message);
-    }
-}
-
-async function downloadEpisode(episodeId) {
-    try {
-        // Use queue endpoint instead of synchronous download
-        const response = await fetch(`/api/queue/episodes/${episodeId}/process`, {method: 'POST'});
-        const data = await response.json();
-
-        if (response.ok) {
-            showSuccess(data.message);
-            setTimeout(() => window.location.reload(), 1500);
-        } else {
-            showError(data.detail);
-        }
-    } catch (error) {
-        showError(error.message);
-    }
-}
-
-async function transcribeEpisode(episodeId, button) {
-    const row = button.closest('.episode-row');
-
-    button.disabled = true;
-    button.textContent = 'Queuing...';
-
-    try {
-        const response = await fetch(`/api/queue/episodes/${episodeId}/transcribe`, {method: 'POST'});
-        const data = await response.json();
-
-        if (response.ok) {
-            row.dataset.status = 'queued';
-            row.dataset.isQueued = 'true';
-            button.disabled = true;
-            button.textContent = '...';
-            startStatusPolling();
-        } else {
-            button.disabled = false;
-            button.textContent = 'Transcribe';
-            showError(data.detail);
-        }
-    } catch (error) {
-        button.disabled = false;
-        button.textContent = 'Transcribe';
-        showError(error.message);
-    }
-}
-
-async function retryEpisode(episodeId) {
-    // For now, just try download again
-    await downloadEpisode(episodeId);
-}
-
-async function queueAllDownloads(feedId) {
-    if (!await showConfirm('Download audio and transcribe all new episodes? This will download audio files and use Whisper for transcription.', 'Download & Transcribe All')) {
-        return;
-    }
-
-    try {
-        const response = await fetch(`/api/queue/batch/feed/${feedId}/process`, {method: 'POST'});
-        const data = await response.json();
-
-        if (response.ok) {
-            // Update all new rows to show queued status
-            document.querySelectorAll('.episode-row[data-status="new"]').forEach(row => {
-                const btn = row.querySelector('.episode-action-slot button');
-                row.dataset.status = 'queued';
-                row.dataset.isQueued = 'true';
-                if (btn) {
-                    btn.disabled = true;
-                    btn.textContent = '...';
-                }
-            });
-            // Start polling for updates
-            startStatusPolling();
-        } else {
-            showError(data.detail);
-        }
-    } catch (error) {
-        showError(error.message);
-    }
-}
-
-async function queueAllTranscribe(feedId) {
-    if (!await showConfirm('Queue transcription for all episodes with downloaded audio?', 'Transcribe All Audio Ready')) {
-        return;
-    }
-
-    try {
-        const response = await fetch(`/api/queue/batch/feed/${feedId}/transcribe`, {method: 'POST'});
-        const data = await response.json();
-
-        if (response.ok) {
-            // Update all audio_ready rows to show queued status
-            document.querySelectorAll('.episode-row[data-status="audio_ready"]').forEach(row => {
-                const btn = row.querySelector('.episode-action-slot button');
-                row.dataset.status = 'queued';
-                row.dataset.isQueued = 'true';
-                if (btn) {
-                    btn.disabled = true;
-                    btn.textContent = '...';
-                }
-            });
-            // Start polling for updates
-            startStatusPolling();
-        } else {
-            showError(data.detail);
-        }
-    } catch (error) {
-        showError(error.message);
-    }
-}
-
-// Selection management
-function toggleSelectAll() {
-    const selectAll = document.getElementById('selectAll');
-    document.querySelectorAll('.episode-checkbox:not(:disabled)').forEach(cb => {
-        cb.checked = selectAll.checked;
-    });
+    checkbox.disabled = state !== 'new';
+    if (checkbox.disabled) checkbox.checked = false;
     updateSelectedCount();
 }
 
+const watched = new Set();
+
+/** Follow the rows that have a job until the job has come to an end. */
+async function pollStatus() {
+    if (document.hidden) return;
+    await Promise.all([...watched].map(async (row) => {
+        try {
+            const {status} = await api('GET', `/api/episodes/${row.dataset.episodeId}`);
+            // The job is still waiting: the episode keeps its state until a worker starts.
+            if (row.dataset.status === 'queued' && status === row.dataset.queuedFrom) return;
+            if (row.dataset.status !== status) renderRow(row, status);
+            if (['completed', 'failed', 'needs_audio'].includes(status)) watched.delete(row);
+        } catch (error) {
+            console.error('Status poll failed:', error);
+        }
+    }));
+    if (!watched.size) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+    }
+}
+
+function watch(row) {
+    watched.add(row);
+    pollTimer ??= setInterval(pollStatus, 3000);
+}
+
+function markQueued(row) {
+    row.dataset.queuedFrom = row.dataset.status;
+    renderRow(row, 'queued');
+    watch(row);
+}
+
+document.querySelectorAll('.episode-row').forEach((row) => {
+    if (['queued', 'downloading', 'transcribing'].includes(row.dataset.status)) watch(row);
+});
+
+document.querySelector('.main').addEventListener('click', async (event) => {
+    const button = event.target.closest('[data-episode-action]');
+    if (!button) return;
+    const row = button.closest('.episode-row');
+    const endpoint = button.dataset.episodeAction === 'transcribe' ? 'transcribe' : 'process';
+    button.disabled = true;
+    try {
+        await api('POST', `/api/queue/episodes/${row.dataset.episodeId}/${endpoint}`);
+        markQueued(row);
+    } catch (error) {
+        button.disabled = false;
+        showError(error.message);
+    }
+});
+
+// ── Selection and batches ──
+
+const selectAll = document.getElementById('selectAll');
+
+function selectedIds() {
+    return [...document.querySelectorAll('.episode-checkbox:checked')].map((box) => Number(box.value));
+}
+
 function updateSelectedCount() {
-    const selected = document.querySelectorAll('.episode-checkbox:checked').length;
-    document.getElementById('selectedCount').textContent = selected;
-    document.getElementById('queueSelectedBtn').hidden = selected === 0;
+    if (!selectAll) return;
+    const count = selectedIds().length;
+    selectAll.checked = count > 0 && !document.querySelector('.episode-checkbox:not(:disabled):not(:checked)');
+    document.getElementById('selectedCount').textContent = count ? `${count} selected` : 'Select all on this page';
+    document.getElementById('queueSelectedBtn').hidden = count === 0;
+}
+
+function toggleSelectAll() {
+    document.querySelectorAll('.episode-checkbox:not(:disabled)').forEach((box) => { box.checked = selectAll.checked; });
+    updateSelectedCount();
 }
 
 async function queueSelected() {
-    const selected = Array.from(document.querySelectorAll('.episode-checkbox:checked'))
-        .map(cb => parseInt(cb.value));
-
-    if (selected.length === 0) {
-        showError('No episodes selected');
-        return;
+    const ids = selectedIds();
+    const question = `Queues ${ids.length} episode${ids.length === 1 ? '' : 's'} for download and transcription.`;
+    if (await showConfirm(question, 'Queue selected', 'Queue')) {
+        await submitAndReload('POST', '/api/queue/batch/episodes', {episode_ids: ids});
     }
+}
 
-    if (!await showConfirm(`Queue ${selected.length} selected episode(s) for processing?`, 'Queue Selected')) {
-        return;
-    }
-
+async function queueAll(endpoint, states, question, title) {
+    if (!await showConfirm(question, title, 'Queue')) return;
     try {
-        const response = await fetch('/api/queue/batch/episodes', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({episode_ids: selected})
+        const data = await api('POST', `/api/queue/batch/feed/${FEED_ID}/${endpoint}`);
+        document.querySelectorAll('.episode-row').forEach((row) => {
+            if (states.includes(row.dataset.status)) markQueued(row);
         });
-        const data = await response.json();
-
-        if (response.ok) {
-            showSuccess(data.message);
-            setTimeout(() => window.location.reload(), 1500);
-        } else {
-            showError(data.detail);
-        }
+        showSuccess(data.message);
     } catch (error) {
         showError(error.message);
     }
 }
 
-async function queueByPosition(feedId) {
-    const posFrom = document.getElementById('posFrom').value;
-    const posTo = document.getElementById('posTo').value;
+Object.assign(window, {queueAll, queueSelected, toggleSelectAll, updateSelectedCount});
 
-    if (!posFrom && !posTo) {
-        showError('Please specify at least one position value');
-        return;
-    }
+const rangeForm = document.getElementById('rangeForm');
+rangeForm.addEventListener('change', (event) => {
+    if (event.target.name !== 'kind') return;
+    rangeForm.querySelectorAll('.range-row').forEach((row) => { row.hidden = row.dataset.kind !== event.target.value; });
+});
+rangeForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const kind = rangeForm.elements.kind.value;
+    const from = rangeForm.elements[`${kind}_from`].value;
+    const to = rangeForm.elements[`${kind}_to`].value;
+    if (!from && !to) return showError('Give at least one end of the range.');
+    const convert = (value) => (value ? (kind === 'position' ? Number(value) : value) : null);
+    const range = [from && `from ${from}`, to && `up to ${to}`].filter(Boolean).join(' ');
+    if (!await showConfirm(`Queues the episodes ${kind === 'position' ? 'at position' : 'published'} ${range}.`, 'Queue a range', 'Queue')) return;
+    await submitAndReload('POST', '/api/queue/batch/range', {
+        feed_id: FEED_ID, [`${kind}_from`]: convert(from), [`${kind}_to`]: convert(to),
+    });
+});
 
-    const rangeDesc = posFrom && posTo ? `episodes ${posFrom}-${posTo}` :
-                      posFrom ? `episodes from position ${posFrom}` :
-                      `episodes up to position ${posTo}`;
+// ── Rename and delete ──
 
-    if (!await showConfirm(`Queue ${rangeDesc} for processing?`, 'Queue by Position')) {
-        return;
-    }
+document.getElementById('editTitleForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const title = document.getElementById('customTitleInput').value.trim();
+    await submitAndReload('PATCH', `/api/feeds/${FEED_ID}`, {custom_title: title || null});
+});
 
+const deleteInput = document.getElementById('deleteConfirmInput');
+const deleteButton = document.getElementById('deleteConfirmBtn');
+const deleteDialog = document.getElementById('deleteFeedDialog');
+deleteInput.addEventListener('input', () => { deleteButton.disabled = deleteInput.value.toLowerCase() !== 'delete'; });
+deleteDialog.addEventListener('close', () => {
+    deleteInput.value = '';
+    deleteButton.disabled = true;
+});
+document.getElementById('deleteFeedForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    deleteButton.disabled = true;
     try {
-        const response = await fetch('/api/queue/batch/range', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({
-                feed_id: feedId,
-                position_from: posFrom ? parseInt(posFrom) : null,
-                position_to: posTo ? parseInt(posTo) : null
-            })
-        });
-        const data = await response.json();
-
-        if (response.ok) {
-            showSuccess(data.message);
-            setTimeout(() => window.location.reload(), 1500);
-        } else {
-            showError(data.detail);
-        }
+        await api('DELETE', `/api/feeds/${FEED_ID}`);
+        window.location.href = '/feeds';
     } catch (error) {
+        deleteButton.disabled = false;
         showError(error.message);
     }
-}
+});
 
-async function queueByDate(feedId) {
-    const dateFrom = document.getElementById('dateFrom').value;
-    const dateTo = document.getElementById('dateTo').value;
+// ── Page size, remembered in this browser ──
 
-    if (!dateFrom && !dateTo) {
-        showError('Please specify at least one date');
-        return;
-    }
-
-    const rangeDesc = dateFrom && dateTo ? `episodes from ${dateFrom} to ${dateTo}` :
-                      dateFrom ? `episodes from ${dateFrom}` :
-                      `episodes up to ${dateTo}`;
-
-    if (!await showConfirm(`Queue ${rangeDesc} for processing?`, 'Queue by Date')) {
-        return;
-    }
-
-    try {
-        const response = await fetch('/api/queue/batch/range', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({
-                feed_id: feedId,
-                date_from: dateFrom || null,
-                date_to: dateTo || null
-            })
-        });
-        const data = await response.json();
-
-        if (response.ok) {
-            showSuccess(data.message);
-            setTimeout(() => window.location.reload(), 1500);
-        } else {
-            showError(data.detail);
-        }
-    } catch (error) {
-        showError(error.message);
-    }
+const params = new URLSearchParams(window.location.search);
+const storedPageSize = localStorage.getItem('cast2md_per_page');
+document.querySelectorAll('[data-per-page]').forEach((link) => {
+    link.addEventListener('click', () => localStorage.setItem('cast2md_per_page', link.dataset.perPage));
+});
+if (storedPageSize && !params.has('per_page') && storedPageSize !== '{{ per_page }}') {
+    params.set('per_page', storedPageSize);
+    params.delete('page');
+    window.location.search = params.toString();
 }
 </script>
 {% endblock %}

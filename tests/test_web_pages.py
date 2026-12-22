@@ -60,3 +60,19 @@ def test_node_page_renders(path, tmp_path, monkeypatch):
     response = TestClient(create_app()).get(path)
     assert response.status_code == 200, response.text[:300]
     assert "</html>" in response.text
+
+
+@pytest.mark.parametrize("path", ["/", "/queue", "/settings"])
+def test_registered_node_page_renders(path, tmp_path, monkeypatch):
+    """With a config; the server it names does not answer."""
+    from cast2md.node import server
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    config = server.NodeConfig(
+        server_url="http://127.0.0.1:9", node_id="n1", api_key="k", name="mac-studio"
+    )
+    monkeypatch.setattr(server, "load_config", lambda: config)
+
+    response = TestClient(server.create_app()).get(path)
+    assert response.status_code == 200, response.text[:300]
+    assert "not registered" not in response.text.lower()

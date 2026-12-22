@@ -1,0 +1,5 @@
+{# Settings and RunPod share it; `settings_tab` names the active entry. #}
+<nav class="setnav" aria-label="Settings sections">
+    {% for value, label in [('general', 'General'), ('transcription', 'Transcription'), ('models', 'Models'), ('nodes', 'Nodes'), ('runpod', 'RunPod'), ('feeds', 'Feeds'), ('storage', 'Storage')] %}<a href="{{ '/admin/runpod' if value == 'runpod' else '/admin/settings?tab=' ~ value }}" data-tab="{{ value }}"{% if settings_tab == value %} aria-current="page"{% endif %}>{{ label }}</a>
+    {% endfor %}
+</nav>

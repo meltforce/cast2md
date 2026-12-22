@@ -8,8 +8,8 @@ cast2md provides a web interface for managing podcast feeds and searching transc
 
 === "Web UI"
 
-    1. Click "Add Feed" on the feeds page
-    2. Enter the RSS URL or Apple Podcasts URL
+    1. Click "Add feed" in the header
+    2. Enter the podcast name, the RSS URL or Apple Podcasts URL
     3. Episodes are discovered automatically
 
 === "CLI"
@@ -31,8 +31,8 @@ cast2md provides a web interface for managing podcast feeds and searching transc
 ### Get Transcripts
 
 1. **Automatic** -- new episodes are checked for external transcripts on discovery
-2. **Manual** -- click "Get Transcript" on individual episodes
-3. **Batch** -- click "Get All Transcripts" to process all new episodes in a feed
+2. **Manual** -- click "Look for a transcript" on the episode page
+3. **Batch** -- click "Get all transcripts" to download and transcribe all open episodes in a feed
 
 ### Search Transcripts
 

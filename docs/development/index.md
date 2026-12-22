@@ -193,7 +193,7 @@ The `worker/manager.py` module runs background threads for:
 
 ### Templates
 
-HTML templates use Jinja2 with [Pico CSS](https://picocss.com/) framework. See [UI Guidelines](ui-guidelines.md) for design patterns.
+HTML templates use Jinja2 and one stylesheet without a framework. See [UI Guidelines](ui-guidelines.md) for design patterns.
 
 ## Documentation
 

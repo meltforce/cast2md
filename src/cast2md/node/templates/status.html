@@ -1,102 +1,48 @@
 {% extends "base.html" %}
+{% from "_icons.html" import icon %}
 
-{% block title %}Status - Transcriber Node{% endblock %}
+{% block title %}Status - cast2md node{% endblock %}
 
 {% block content %}
-<header class="page-head"><div><div class="kick">{{ config.name if config else 'Unknown node' }}</div><h1>Node Status</h1></div></header>
+<header class="phead">
+    <div><div class="label is-accent">{{ config.name }}</div><h1>Status</h1></div>
+    <div class="phead-status">{% if is_running %}<span>Worker running</span>{% else %}<span class="is-alert">{{ icon('warn', 15) }}Worker stopped</span>{% endif %}</div>
+</header>
 
-{% if not config %}
-<section class="section">
-    <header>
-        <h3>Not Configured</h3>
-    </header>
-    <p>This node is not registered with a server.</p>
-    <p>Run <code>cast2md node register --server &lt;server_url&gt; --name "Node Name"</code> to register.</p>
-</section>
-{% else %}
-
-<section class="section">
-    <header>
-        <h3>Configuration</h3>
-    </header>
-    <table class="table">
-        <tbody>
-            <tr>
-                <td><strong>Node ID</strong></td>
-                <td><code>{{ config.node_id }}</code></td>
-            </tr>
-            <tr>
-                <td><strong>Server</strong></td>
-                <td><a href="{{ config.server_url }}">{{ config.server_url }}</a></td>
-            </tr>
-            <tr>
-                <td><strong>Worker Status</strong></td>
-                <td>
-                    {% if is_running %}
-                    <span class="status status-done">Running</span>
-                    {% else %}
-                    <span class="status status-failed">Stopped</span>
-                    {% endif %}
-                </td>
-            </tr>
-        </tbody>
-    </table>
-</section>
-
-{% if current_job %}
-<section class="section">
-    <header>
-        <h3>Current Job</h3>
-    </header>
-    <div class="hero-cell">
-        <h3>{{ current_job.episode_title }}</h3>
-        <p>Job #{{ current_job.job_id }}</p>
-        <p><span class="status status-running">Transcribing</span></p>
-        {% if current_job.elapsed_seconds is not none %}
-        <p>
-            <small>Elapsed: <span id="elapsed">{{ current_job.elapsed_seconds // 60 }}:{{ '%02d' % (current_job.elapsed_seconds % 60) }}</span></small>
-        </p>
+<div class="cols">
+    <div class="main">
+        <h2 class="rule-label">Working now</h2>
+        {% if current_job %}
+        <div class="work">
+            <span class="title-line">{{ current_job.episode_title }}</span>
+            <span class="m"><span>job #{{ current_job.job_id }}</span>{% if current_job.elapsed_seconds is not none %}<span id="elapsed">{{ current_job.elapsed_seconds // 60 }}:{{ '%02d' % (current_job.elapsed_seconds % 60) }}</span>{% endif %}</span>
+        </div>
+        {% else %}
+        <p class="muted">{{ 'Waiting for a job.' if is_running else 'The worker is not running.' }}</p>
         {% endif %}
-        <progress></progress>
     </div>
-</section>
-{% else %}
-<section class="section">
-    <header>
-        <h3>Current Job</h3>
-    </header>
-    <div class="hero-cell">
-        <p>
-            {% if is_running %}
-            Waiting for jobs...
-            {% else %}
-            Worker not running
-            {% endif %}
-        </p>
-    </div>
-</section>
-{% endif %}
-
-{% endif %}
+    <aside class="rail">
+        <section>
+            <h2 class="label">Node</h2>
+            <dl class="facts">
+                <dt>Server</dt><dd><a href="{{ config.server_url }}">{{ config.server_url }}</a></dd>
+                <dt>Node ID</dt><dd><code>{{ config.node_id }}</code></dd>
+            </dl>
+        </section>
+    </aside>
+</div>
 {% endblock %}
 
 {% block scripts %}
-<script>
+<script type="module">
 {% if current_job and current_job.elapsed_seconds is not none %}
-// Update elapsed time every second
 let elapsed = {{ current_job.elapsed_seconds }};
-const elapsedSpan = document.getElementById('elapsed');
 setInterval(() => {
     elapsed++;
-    const mins = Math.floor(elapsed / 60);
-    const secs = elapsed % 60;
-    elapsedSpan.textContent = mins + ':' + String(secs).padStart(2, '0');
+    document.getElementById('elapsed').textContent = `${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, '0')}`;
 }, 1000);
 {% endif %}
+{% if is_running %}autoReload(5000);{% endif %}
 
-// Auto-refresh every 5 seconds if worker is running
-{% if is_running %}
-setTimeout(() => window.location.reload(), 5000);
-{% endif %}
 </script>
 {% endblock %}

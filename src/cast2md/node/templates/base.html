@@ -1,42 +1,41 @@
+{% from "_icons.html" import icon %}
 <!DOCTYPE html>
 <html lang="en" data-theme="auto">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{% block title %}cast2md node{% endblock %}</title>
-    <script>
-        (function () {
-            document.documentElement.setAttribute('data-theme', localStorage.getItem('theme') || 'auto');
-        })();
-    </script>
-    <link rel="stylesheet" href="/static/homelab.css?v=modernist-3">
-    <link rel="stylesheet" href="/static/app.css?v=modernist-3">
+    <script>document.documentElement.setAttribute('data-theme', localStorage.getItem('theme') || 'auto');</script>
+    <link rel="icon" href="/static/app-icon/favicon-32.png" sizes="32x32">
+    <link rel="stylesheet" href="/static/cast2md.css?v={{ asset_version }}">
+    <script src="/static/cast2md.js?v={{ asset_version }}" defer></script>
 </head>
 <body>
-    {% set path = request.url.path %}
-    <nav class="nav" aria-label="Node navigation">
-        <a class="nav-brand" href="/">cast2md <span class="house">node</span></a>
-        <a href="/" {% if path == '/' %}aria-current="page"{% endif %}>Status</a>
-        <a href="/queue" {% if path == '/queue' %}aria-current="page"{% endif %}>Queue</a>
-        <a href="/settings" {% if path == '/settings' %}aria-current="page"{% endif %}>Settings</a>
-        {% if config and config.server_url %}<span class="nav-end"><a class="btn btn-ghost compact" href="{{ config.server_url }}" target="_blank" rel="noopener">Server</a></span>{% endif %}
-    </nav>
-    <main class="app-main">{% block content %}{% endblock %}</main>
-    <footer class="footer"><span class="note">cast2md — Transcriber Node</span></footer>
-    <script>
-        function setTheme(theme) {
-            const value = ['auto', 'light', 'dark'].includes(theme) ? theme : 'auto';
-            document.documentElement.setAttribute('data-theme', value);
-            localStorage.setItem('theme', value);
-        }
-        document.addEventListener('DOMContentLoaded', () => {
-            const current = document.documentElement.getAttribute('data-theme') || 'auto';
-            document.querySelectorAll('[name="theme"]').forEach((input) => {
-                input.checked = input.value === current;
-                input.addEventListener('change', () => setTheme(input.value));
-            });
-        });
-    </script>
-    {% block scripts %}{% endblock %}
+{% set path = request.url.path %}
+{% set nav = [('/', 'Status', 'status'), ('/queue', 'Queue', 'queue'), ('/settings', 'Settings', 'settings')] %}
+<div class="shell">
+    <header class="header">
+        <a href="/" class="wordmark">cast2md<small>node</small></a>
+        <nav class="mainnav" aria-label="Main">{% for href, label, glyph in nav %}<a href="{{ href }}"{% if path == href %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}</nav>
+        {% if config and config.server_url %}<div class="header-actions" style="margin-left: auto"><a class="btn" href="{{ config.server_url }}" target="_blank" rel="noopener">{{ icon('external', 14) }}Server</a></div>{% endif %}
+    </header>
+    <div class="shell-main">
+        <main class="page">
+            {% if config %}
+            {% block content %}{% endblock %}
+            {% else %}
+            <header class="phead"><div><div class="label is-accent">Transcriber node</div><h1>{{ nav|selectattr(0, 'equalto', path)|map(attribute=1)|first }}</h1></div></header>
+            <section class="blank">
+                <div class="label">Not registered</div>
+                <h3>This node belongs to no server.</h3>
+                <p class="lede">Register it, then start it again:</p>
+                <pre class="quoted">cast2md node register --server &lt;server_url&gt; --name "Node name"</pre>
+            </section>
+            {% endif %}
+        </main>
+    </div>
+    <nav class="tabbar" aria-label="Main, phone">{% for href, label, glyph in nav %}<a href="{{ href }}"{% if path == href %} aria-current="page"{% endif %}><span class="tab-icon">{{ icon(glyph, 20) }}</span>{{ label }}</a>{% endfor %}</nav>
+</div>
+{% block scripts %}{% endblock %}
 </body>
 </html>

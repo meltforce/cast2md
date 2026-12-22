@@ -1,193 +1,140 @@
 {% extends "base.html" %}
+{% from "_icons.html" import icon, status_chip %}
+{% from "_macros.html" import bar, state_note, thumb %}
 
 {% block title %}{{ episode.title }} - cast2md{% endblock %}
-{% block nav_active %}episodes{% endblock %}
+
+{% set state = episode.status.value %}
+{% set from_feed = back_label == feed.display_title %}
 
 {% block content %}
-<div class="page-x"><a class="btn btn-ghost compact" href="{{ back_href }}">← {{ back_label }}</a></div>
-
-<header class="page-head feed-head">
-    {% if feed.image_url %}<img class="artwork" src="{{ feed.image_url }}" alt="">{% endif %}
-    <div class="page-head-main">
-        <div class="kick">
-            <a href="/feeds/{{ feed.id }}">{{ feed.display_title }}</a> ·
-            {{ episode.published_at.strftime('%B %d, %Y') if episode.published_at else 'Unknown date' }}
-            {% if episode.duration_seconds %} · {{ '%d:%02d' % (episode.duration_seconds // 60, episode.duration_seconds % 60) }}{% endif %}
+<div class="heavy">
+    <div class="headrow">
+        <nav class="crumb" aria-label="Breadcrumb">
+            <a href="{{ back_href }}"{% if from_feed %} class="is-strong"{% endif %}>{{ icon('left', 14) }}{{ back_label }}</a>
+            {% if not from_feed %}<span>/</span><a class="is-strong" href="/feeds/{{ feed.id }}">{{ feed.display_title }}</a>{% endif %}
+            <span>·</span><span>{{ episode.published_at|date }}</span>
+            {% if episode.duration_seconds %}<span>·</span><span>{{ episode.duration_seconds|duration }}</span>{% endif %}
+        </nav>
+        <div class="actions">
+            {% if state == 'new' %}
+            <button type="button" class="btn btn-primary" data-action="POST /api/queue/episodes/{{ episode.id }}/transcript-download">Look for a transcript</button>
+            <button type="button" class="btn" data-action="POST /api/queue/episodes/{{ episode.id }}/process">Download audio</button>
+            {% elif state in ['awaiting_transcript', 'needs_audio'] %}
+            <button type="button" class="btn btn-primary" data-action="POST /api/queue/episodes/{{ episode.id }}/process">Download audio</button>
+            {% elif state == 'audio_ready' %}
+            <button type="button" class="btn btn-primary" data-action="POST /api/queue/episodes/{{ episode.id }}/transcribe">Transcribe</button>
+            {% elif state == 'failed' %}
+            <button type="button" class="btn btn-primary" data-action="POST /api/queue/episodes/{{ episode.id }}/process">{{ icon('refresh', 14) }}Retry</button>
+            {% endif %}
+            {% if transcript_content %}<button type="button" class="btn" id="copyMarkdown">{{ icon('copy', 14) }}Copy Markdown</button>{% endif %}
+            {% if vimmary_url and state == 'completed' %}<a class="btn" href="{{ vimmary_url }}/podcasts/new?episode={{ episode.id }}" target="_blank" rel="noopener">{{ icon('external', 14) }}Summarize in vimmary</a>{% endif %}
+            {% set can_delete_audio = episode.transcript_path and episode.audio_path %}
+            {% set can_fetch_audio = episode.transcript_path and not episode.audio_path and episode.audio_url and state == 'completed' %}
+            {% if episode.link or feed.link or episode.audio_url %}
+            <div class="menu-wrap">
+                <button type="button" class="btn btn-icon" aria-label="More actions" aria-haspopup="menu" aria-expanded="false" data-menu>{{ icon('dots') }}</button>
+                <div class="pop menu" role="menu" hidden>
+                    {% if episode.link %}<a class="menu-item" role="menuitem" href="{{ episode.link }}" target="_blank" rel="noopener">{{ icon('external') }}Original episode</a>{% endif %}
+                    {% if feed.link %}<a class="menu-item" role="menuitem" href="{{ feed.link }}" target="_blank" rel="noopener">{{ icon('external') }}Podcast website</a>{% endif %}
+                    {% if episode.audio_url %}<a class="menu-item" role="menuitem" href="{{ episode.audio_url }}" target="_blank" rel="noopener">{{ icon('download') }}Publisher's audio file</a>{% endif %}
+                    {% if can_fetch_audio %}<button type="button" class="menu-item" role="menuitem" data-action="POST /api/queue/episodes/{{ episode.id }}/process">{{ icon('download') }}Fetch audio to the server</button>{% endif %}
+                    {% if can_delete_audio %}
+                    <div class="menu-sep"></div>
+                    <button type="button" class="menu-item is-danger" role="menuitem" data-action="DELETE /api/episodes/{{ episode.id }}/audio" data-confirm="The transcript stays. The audio can be downloaded again later." data-confirm-title="Delete the audio?" data-confirm-button="Delete" data-danger>{{ icon('trash') }}Delete audio</button>
+                    {% endif %}
+                </div>
+            </div>
+            {% endif %}
         </div>
-        <h1>{{ episode.title }}</h1>
     </div>
-    {% set state_class = 'status-done' if episode.status.value == 'completed' else 'status-running' if episode.status.value in ['downloading', 'transcribing'] else 'status-failed' if episode.status.value == 'failed' else 'status-queued' %}
-    <span class="status {{ state_class }}">{{ episode.status.value }}</span>
-</header>
-
-<div class="actions page-x">
-    {% if episode.status.value == 'new' %}
-        <button class="btn btn-primary" type="button" onclick="queueTranscriptDownload({{ episode.id }})">Try Transcript Download</button>
-        <button class="btn btn-secondary" type="button" onclick="queueProcess({{ episode.id }})">Download Audio</button>
-    {% elif episode.status.value in ['awaiting_transcript', 'needs_audio'] %}
-        <button class="btn btn-primary" type="button" onclick="queueProcess({{ episode.id }})">Download Audio</button>
-    {% elif episode.status.value == 'audio_ready' %}
-        <button class="btn btn-primary" type="button" onclick="queueTranscribe({{ episode.id }})">Queue Transcription</button>
-    {% elif episode.status.value == 'failed' %}
-        <button class="btn btn-primary" type="button" onclick="queueProcess({{ episode.id }})">Retry</button>
-    {% endif %}
-    {% if episode.link %}<a class="btn btn-secondary" href="{{ episode.link }}" target="_blank" rel="noopener">Original Episode</a>{% endif %}
-    {% if feed.link %}<a class="btn btn-secondary" href="{{ feed.link }}" target="_blank" rel="noopener">Podcast Website</a>{% endif %}
-    {% if vimmary_url and episode.status.value == 'completed' %}<a class="btn btn-secondary" href="{{ vimmary_url }}/podcasts/new?episode={{ episode.id }}" target="_blank" rel="noopener">Summarize in vimmary</a>{% endif %}
-    {% if episode.audio_path %}<a class="btn btn-secondary" href="{{ episode.audio_url }}" target="_blank" rel="noopener">Download Original</a>{% endif %}
-    {% if episode.transcript_path and episode.audio_path %}<button class="btn btn-danger" type="button" onclick="confirmDeleteAudio({{ episode.id }})">Delete Audio</button>{% endif %}
-    {% if episode.transcript_path and not episode.audio_path and episode.audio_url and episode.status.value == 'completed' %}<button class="btn btn-secondary" type="button" onclick="queueDownloadAudio({{ episode.id }})">Download Audio</button>{% endif %}
+    <h1 class="title">{{ episode.title }}</h1>
 </div>
 
-{% if episode.error_message %}
-<div class="banner">
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m21.7 18-8-14a2 2 0 0 0-3.4 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.7-3Z"/><path d="M12 9v4M12 17h.01"/></svg>
-    <span class="mono">{{ episode.error_message }}</span>
+<div class="cols">
+    <article class="article">
+        {% if episode.description %}
+        {% set excerpt = episode.description|episode_excerpt(300) %}
+        <div class="label is-accent">Show notes</div>
+        <p class="notes">{{ excerpt }}</p>
+        {% if excerpt.endswith('…') or '<a ' in episode.description %}<button type="button" class="linkbtn more" data-dialog="showNotesDialog">Read full show notes</button>{% endif %}
+        {% endif %}
+
+        {% if transcript_content %}
+        <div class="sec"><h2>Transcript</h2><span class="mono-meta">{{ '{:,}'.format(word_count) }} words{% if episode.transcript_source %} · {{ episode.transcript_source|source_label }}{% endif %}</span></div>
+        <div id="transcript">{{ transcript_content|render_transcript|safe }}</div>
+        {% else %}
+        <div class="sec"><h2>Transcript</h2>{{ status_chip(state) }}</div>
+        {% if state == 'failed' %}
+        <div class="failed">
+            <p>The last attempt failed with this message:</p>
+            <pre class="quoted">{{ episode.error_message or 'No message was recorded.' }}</pre>
+        </div>
+        {% elif state == 'completed' %}
+        <p class="muted">The transcript file is missing on the server.</p>
+        {% else %}
+        <p class="muted">{{ state_note(state, working) }}</p>
+        {% if working and working.progress is not none %}<p class="mono-meta">{{ working.progress }}%</p>{{ bar(working.progress) }}{% endif %}
+        {% endif %}
+        {% endif %}
+    </article>
+
+    <aside class="rail is-wide">
+        <div class="hide-m">{{ thumb(feed.image_url, episode.duration_seconds) }}</div>
+        {% if transcript_content %}
+        <section>
+            <h2 class="label">Download transcript</h2>
+            <div class="fmt">{% for format in ['md', 'txt', 'srt', 'vtt', 'json'] %}<a class="chip" href="/api/episodes/{{ episode.id }}/transcript?format={{ format }}">{{ format|upper }}</a>{% endfor %}</div>
+        </section>
+        {% endif %}
+        <section>
+            <h2 class="label">Episode</h2>
+            <dl class="facts">
+                <dt>Show</dt><dd>{{ feed.display_title }}</dd>
+                <dt>Published</dt><dd>{{ episode.published_at|date }}</dd>
+                {% if transcript_content %}
+                <dt>Transcript</dt><dd>{{ episode.transcript_source|source_label }}</dd>
+                {% if episode.transcript_model %}<dt>Model</dt><dd>{{ episode.transcript_model }}</dd>{% endif %}
+                {% endif %}
+                <dt>Audio</dt><dd>{{ 'On the server' if episode.audio_path else 'Not downloaded' }}</dd>
+            </dl>
+            {% if transcript_content and episode.error_message %}<p class="field-error">{{ episode.error_message }}</p>{% endif %}
+        </section>
+    </aside>
 </div>
-{% endif %}
 
 {% if episode.description %}
-<section class="section">
-    <div class="sec-head"><div><div class="kick">Episode</div><h2>Show notes</h2></div></div>
-    <div class="reader reader-clamp">{{ episode.description|truncate_html(300) }}</div>
-    <button class="btn btn-ghost compact" type="button" onclick="document.getElementById('shownotesModal').showModal()">Read full show notes</button>
-</section>
-
-<dialog id="shownotesModal" class="dialog dialog-wide">
-    <button class="btn btn-ghost btn-icon dialog-close" type="button" aria-label="Close" onclick="this.closest('dialog').close()"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
-    <h2 class="dialog-title">Show notes</h2>
-    <div class="dialog-body reader">{{ episode.description|sanitize_html|safe }}</div>
-</dialog>
-{% endif %}
-
-{% if transcript_content %}
-<section class="section">
-    <div class="sec-head">
-        <div>
-            <div class="kick">Transcript</div>
-            <h2>Transcript</h2>
-            <div class="meta">
-                {% if episode.transcript_source and episode.transcript_source.startswith('podcast2.0') %}Publisher provided
-                {% elif episode.transcript_source == 'pocketcasts' %}Auto-generated
-                {% elif episode.transcript_source == 'whisper' %}Created by cast2md{% if episode.transcript_model %} — {{ episode.transcript_model }}{% endif %}
-                {% elif episode.transcript_model %}{{ episode.transcript_model }}{% endif %}
-            </div>
-        </div>
-        <div class="seg" aria-label="Transcript downloads">
-            {% for format in ['md', 'txt', 'srt', 'vtt', 'json'] %}<a class="btn btn-ghost compact" href="/api/episodes/{{ episode.id }}/transcript?format={{ format }}">{{ format|upper }}</a>{% endfor %}
-        </div>
+<dialog id="showNotesDialog" class="dialog is-wide" aria-labelledby="showNotesTitle">
+    <div class="dialog-head">
+        <h2 class="dialog-title" id="showNotesTitle">Show notes</h2>
+        <button type="button" class="btn btn-icon" aria-label="Close" data-close autofocus>{{ icon('close') }}</button>
     </div>
-    <div class="reader" id="transcript">{{ transcript_content|render_transcript|safe }}</div>
-</section>
+    <div class="dialog-body prose">{{ episode.description|sanitize_html|safe }}</div>
+</dialog>
 {% endif %}
 {% endblock %}
 
 {% block scripts %}
-<script>
-async function queueProcess(episodeId) {
+<script type="module">
+document.getElementById('copyMarkdown')?.addEventListener('click', async () => {
     try {
-        const response = await fetch(`/api/queue/episodes/${episodeId}/process`, {method: 'POST'});
-        const data = await response.json();
-
-        if (response.ok) {
-            showSuccess(data.message);
-            setTimeout(() => window.location.reload(), 1500);
-        } else {
-            showError(data.detail);
-        }
+        const response = await fetch('/api/episodes/{{ episode.id }}/transcript?format=md');
+        if (!response.ok) throw new Error(`The server answered ${response.status}`);
+        await copyText(await response.text());
+        showSuccess('Transcript copied as Markdown');
     } catch (error) {
-        showError(error.message);
-    }
-}
-
-async function queueTranscriptDownload(episodeId) {
-    try {
-        const response = await fetch(`/api/queue/episodes/${episodeId}/transcript-download`, {method: 'POST'});
-        const data = await response.json();
-
-        if (response.ok) {
-            showSuccess(data.message);
-            setTimeout(() => window.location.reload(), 1500);
-        } else {
-            showError(data.detail);
-        }
-    } catch (error) {
-        showError(error.message);
-    }
-}
-
-async function queueTranscribe(episodeId) {
-    try {
-        const response = await fetch(`/api/queue/episodes/${episodeId}/transcribe`, {method: 'POST'});
-        const data = await response.json();
-
-        if (response.ok) {
-            showSuccess(data.message);
-            setTimeout(() => window.location.reload(), 1500);
-        } else {
-            showError(data.detail);
-        }
-    } catch (error) {
-        showError(error.message);
-    }
-}
-
-async function confirmDeleteAudio(episodeId) {
-    if (!await showConfirm('Delete the audio file for this episode? The transcript will be preserved and you can re-download the audio later if needed.', 'Delete Audio', 'Delete')) {
-        return;
-    }
-
-    try {
-        const response = await fetch(`/api/episodes/${episodeId}/audio`, {method: 'DELETE'});
-        const data = await response.json();
-
-        if (response.ok) {
-            showSuccess(data.message);
-            setTimeout(() => window.location.reload(), 1500);
-        } else {
-            showError(data.detail);
-        }
-    } catch (error) {
-        showError(error.message);
-    }
-}
-
-async function queueDownloadAudio(episodeId) {
-    try {
-        const response = await fetch(`/api/queue/episodes/${episodeId}/process`, {method: 'POST'});
-        const data = await response.json();
-
-        if (response.ok) {
-            showSuccess(data.message);
-            setTimeout(() => window.location.reload(), 1500);
-        } else {
-            showError(data.detail);
-        }
-    } catch (error) {
-        showError(error.message);
-    }
-}
-
-// Timestamp navigation
-document.addEventListener('DOMContentLoaded', function() {
-    const params = new URLSearchParams(window.location.search);
-    const timestamp = params.get('t');
-
-    if (timestamp) {
-        const targetId = 'ts-' + Math.floor(parseFloat(timestamp));
-        const element = document.getElementById(targetId);
-
-        if (element) {
-            // Small delay to ensure layout is complete
-            setTimeout(() => {
-                window.scrollTo({ top: element.offsetTop - 80 });
-                element.classList.add('highlight');
-                setTimeout(() => {
-                    element.classList.remove('highlight');
-                }, 2000);
-            }, 100);
-        }
+        showError(`Copying failed: ${error.message}`);
     }
 });
+
+// ?t= is a position in seconds; it need not be the start of a cue.
+const position = parseFloat(new URLSearchParams(window.location.search).get('t'));
+if (!Number.isNaN(position)) {
+    const cue = [...document.querySelectorAll('.cue')].findLast((item) => Math.floor(item.dataset.start) <= position);
+    cue?.classList.add('is-hit');
+    cue?.scrollIntoView();
+}
+{% if state in ['downloading', 'transcribing'] %}autoReload(15000);{% endif %}
+
 </script>
 {% endblock %}

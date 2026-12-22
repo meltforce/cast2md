@@ -2,7 +2,7 @@
 
 ![RunPod](../assets/images/runpod.png)
 
-The RunPod section in Settings (`/settings`) provides on-demand GPU worker management for large transcription backlogs.
+The RunPod page (`/admin/runpod`, linked from Settings) provides on-demand GPU worker management for large transcription backlogs.
 
 ## Actions
 

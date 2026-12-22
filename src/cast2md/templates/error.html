@@ -1,12 +1,13 @@
 {% extends "base.html" %}
+{% from "_icons.html" import icon %}
 
-{% block title %}Error - cast2md{% endblock %}
+{% block title %}{{ message }} - cast2md{% endblock %}
 
 {% block content %}
-<section class="empty">
-    <div class="kick">Error</div>
-    <h3>Something went wrong.</h3>
-    <p>{{ message }}</p>
-    <a class="btn btn-primary" href="/search">Go to Search</a>
+<section class="failed">
+    <div class="label">{{ icon('warn', 15) }}Not here</div>
+    <h3>{{ message }}</h3>
+    <p>It may have been deleted together with its feed, or the link is wrong.</p>
+    <div class="actions"><a class="btn btn-primary" href="/episodes">Episodes</a><a class="btn" href="/feeds">Feeds</a></div>
 </section>
 {% endblock %}

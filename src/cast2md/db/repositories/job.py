@@ -628,6 +628,15 @@ class JobRepository:
             )
         return dict(cursor.fetchall())
 
+    def count_open(self) -> int:
+        """Count the jobs that are queued or running."""
+        cursor = execute(
+            self.conn,
+            "SELECT COUNT(*) FROM job_queue WHERE status IN (%s, %s)",
+            (JobStatus.QUEUED.value, JobStatus.RUNNING.value),
+        )
+        return cursor.fetchone()[0]
+
     def delete(self, job_id: int) -> bool:
         """Delete a job."""
         cursor = execute(self.conn, "DELETE FROM job_queue WHERE id = %s", (job_id,))

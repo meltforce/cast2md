@@ -1,343 +1,109 @@
-{% extends "admin_base.html" %}
+{% extends "base.html" %}
+{% from "_icons.html" import icon, status_chip %}
+{% from "_macros.html" import bar %}
 
-{% block title %}Queue - Admin - cast2md{% endblock %}
+{% block title %}Queue - cast2md{% endblock %}
 
-{% block admin_content %}
-<div class="page-head">
-    <hgroup>
-        <h1>Queue</h1>
-        <p>Admin</p>
-    </hgroup>
-    <div class="page-head-actions">
-        <button class="btn btn-primary" onclick="queueAllPending()">Queue All Pending</button>
-        <button class="btn btn-secondary" onclick="cleanupCompleted()">Cleanup Old</button>
+{% macro action(label, request, question, title, danger=false, class_name='btn') %}
+<button type="button" class="{{ class_name }}" data-action="{{ request }}" data-confirm="{{ question }}" data-confirm-title="{{ title }}" data-confirm-button="{{ label }}"{% if danger %} data-danger{% endif %}>{{ label }}</button>
+{% endmacro %}
+
+{% set queued = job_counts.get('queued', 0) %}
+{% set failed = job_counts.get('failed', 0) %}
+
+{% block content %}
+<header class="phead">
+    <div><div class="label is-accent">Jobs</div><h1>Queue</h1></div>
+    <div class="phead-status">
+        <span><strong>{{ '{:,}'.format(job_counts.get('running', 0)) }}</strong> running</span>
+        <span><strong>{{ '{:,}'.format(queued) }}</strong> queued</span>
+        {% if stuck_count %}<a class="is-alert" href="/admin/queue?status=stuck">{{ icon('warn', 15) }}{{ stuck_count }} stuck</a>{% endif %}
+        {% if failed %}<a class="is-alert" href="/admin/queue?status=failed">{{ icon('warn', 15) }}{{ '{:,}'.format(failed) }} failed</a>{% endif %}
+        <span class="is-mono">{{ '{:,}'.format(job_counts.get('completed', 0)) }} completed</span>
     </div>
-</div>
+</header>
 
-<!-- Stats Grid -->
-<div class="hero">
-    <div class="hero-cell">
-        <h3>{{ job_counts.get('running', 0) }}</h3>
-        <p>Running</p>
-    </div>
-    <div class="hero-cell">
-        <h3>{{ job_counts.get('queued', 0) }}</h3>
-        <p>Queued</p>
-    </div>
-    <div class="hero-cell">
-        <h3>{{ job_counts.get('failed', 0) }}</h3>
-        <p>Failed</p>
-    </div>
-    <div class="hero-cell">
-        <h3>{{ job_counts.get('completed', 0) }}</h3>
-        <p>Completed</p>
-    </div>
-</div>
-
-<nav class="filters" aria-label="Job filters">
-    {% for value, label in [('all', 'All'), ('running', 'Running'), ('stuck', 'Stuck'), ('queued', 'Queued'), ('failed', 'Failed'), ('completed', 'Completed')] %}
-    <a class="chip" href="{{ '/admin/queue' if value == 'all' else '/admin/queue?status=' ~ value }}" {% if current_filter == value %}aria-current="true"{% endif %}>{{ label }}</a>
-    {% endfor %}
-    {% if stuck_count > 0 %}<span class="meta">{{ stuck_count }} stuck</span>{% endif %}
-</nav>
-
-<!-- Alert for stuck jobs -->
-{% if stuck_count > 0 %}
-<section class="section">
-    <strong>Warning:</strong>
-    <span>{{ stuck_count }} job{% if stuck_count > 1 %}s{% endif %} stuck (running > {{ stuck_threshold_minutes }}min)</span>
-    <button class="btn btn-ghost"
-            onclick="resetAllStuck()">Reset All Stuck</button>
-</section>
-{% endif %}
-
-<!-- Job Table -->
-<section class="section">
-    {% if stuck_count > 0 or job_counts.get('queued', 0) > 0 or job_counts.get('failed', 0) > 0 %}
-    <header>
-        <h3>Jobs{% if current_filter != 'all' %} ({{ current_filter }}){% endif %}</h3>
-        <div class="action-bar">
-            {% if stuck_count > 0 %}
-            <button class="btn btn-primary" onclick="resetAllStuck()">Reset Stuck</button>
-            {% endif %}
-            {% if job_counts.get('queued', 0) > 0 %}
-            <button class="btn btn-secondary" onclick="cancelAllQueued()">Cancel Queued</button>
-            {% endif %}
-            {% if job_counts.get('failed', 0) > 0 %}
-            <button class="btn btn-secondary" onclick="retryAllFailed()">Retry Failed</button>
-            {% endif %}
+<section class="cols">
+<div class="main">
+    <h2 class="rule-label">Workers</h2>
+    <div class="workers">
+        {% for worker in workers %}
+        <div class="work">
+            <span class="title-line"><span class="wdot{{ '' if worker.online else ' is-off' }}"></span>{{ worker.name }}</span>
+            <span class="m"><span>{{ worker.model }} · {{ worker.state }}</span><span>{% if worker.progress is not none %}{{ worker.progress }}%{% endif %}</span></span>
+            {{ bar(worker.progress or 0) }}
         </div>
-    </header>
-    {% endif %}
+        {% endfor %}
+    </div>
+
+    <div class="toolbar">
+        <div class="segwrap"><nav class="seg" aria-label="Job status">
+            {% for value, label in [('all', 'All'), ('running', 'Running'), ('queued', 'Queued'), ('stuck', 'Stuck'), ('failed', 'Failed'), ('completed', 'Done')] %}<a class="seg-opt" href="/admin/queue{{ '' if value == 'all' else '?status=' ~ value }}"{% if current_filter == value %} aria-current="true"{% endif %}>{{ label }}</a>{% endfor %}
+        </nav></div>
+        <div class="actions">
+            {% if stuck_count %}{{ action('Reset stuck', 'POST /api/queue/batch/reset-stuck', 'Puts every job that has been running for more than ' ~ stuck_threshold_minutes ~ ' minutes back into the queue.', 'Reset stuck jobs?') }}{% endif %}
+            {% if failed %}{{ action('Retry failed', 'POST /api/queue/batch/retry-failed', 'Puts all failed jobs back into the queue.', 'Retry failed jobs?') }}{% endif %}
+            {% if queued %}{{ action('Cancel queued', 'DELETE /api/queue/batch/queued', 'Removes all jobs that have not started. Running jobs continue.', 'Cancel queued jobs?', danger=true) }}{% endif %}
+            <div class="menu-wrap">
+                <button type="button" class="btn btn-icon" aria-label="More queue actions" aria-haspopup="menu" aria-expanded="false" data-menu>{{ icon('dots') }}</button>
+                <div class="pop menu" role="menu" hidden>
+                    <button type="button" class="menu-item" role="menuitem" data-action="POST /api/queue/batch/all/process" data-confirm="Downloads and transcribes every episode that has no transcript yet, in all feeds." data-confirm-title="Queue all open episodes?" data-confirm-button="Queue all">{{ icon('queue') }}Queue all open episodes</button>
+                    <button type="button" class="menu-item" role="menuitem" id="cleanupJobs">{{ icon('trash') }}Clean up old jobs</button>
+                </div>
+            </div>
+        </div>
+    </div>
 
     {% if jobs %}
-    <table class="table queue-table">
-    <thead>
-        <tr>
-            <th>Job</th>
-            <th>Episode</th>
-            <th>Worker</th>
-            <th>Progress</th>
-            <th>Status</th>
-            <th class="right">Queued</th>
-            <th>Actions</th>
-        </tr>
-    </thead>
-    <tbody>
-        {% for item in jobs %}
-        <tr>
-            <td data-label="Job"><span class="num">#{{ item.job.id }}</span><br><span class="meta">{{ item.job.job_type.value|replace('_', ' ') }}</span></td>
-            <td data-label="Episode">
-                <div>
-                    <a href="/episodes/{{ item.episode.id }}">{{ item.episode.title[:50] }}{% if item.episode.title|length > 50 %}...{% endif %}</a>
-                    <br>
-                    <small>{{ item.feed.display_title if item.feed else 'Unknown' }}</small>
-                </div>
-            </td>
-            <td data-label="Worker">{{ item.job.assigned_node_id or ('local' if item.job.status.value == 'running' else '—') }}</td>
-            <td data-label="Progress">
-                <progress value="{{ item.job.progress_percent or 0 }}" max="100"></progress>
-                <span class="num compact">{% if item.job.progress_percent is not none %}{{ item.job.progress_percent }}%{% elif item.job.status.value == 'running' %}working{% else %}—{% endif %}</span>
-            </td>
-            <td data-label="Status">
-                {% if item.is_stuck %}
-                <span class="status status-failed">STUCK</span>
-                {% elif item.job.status.value == 'running' %}
-                <span class="status status-running">RUNNING</span>
-                {% elif item.job.status.value == 'queued' %}
-                <span class="status status-queued">QUEUED</span>
-                {% elif item.job.status.value == 'failed' %}
-                <span class="status status-failed">FAILED</span>
-                {% if item.episode.permanent_failure %}
-                <span class="status status-failed">PERMANENT</span>
-                {% endif %}
-                {% elif item.job.status.value == 'completed' %}
-                <span class="status status-done">DONE</span>
-                {% endif %}
-            </td>
-            <td data-label="Queued" class="right num">{{ item.job.created_at|timeago }}</td>
-            <td data-label="Actions">
-                <div class="actions">
-                    {% if item.job.status.value == 'queued' %}
-                    <button class="btn btn-ghost" onclick="cancelJob({{ item.job.id }})">Cancel</button>
-                    {% endif %}
-                    {% if item.job.status.value == 'running' %}
-                    <button class="btn btn-ghost" onclick="resetJob({{ item.job.id }})">Reset</button>
-                    {% endif %}
-                    {% if item.job.status.value == 'failed' %}
-                    <button class="btn btn-ghost" onclick="retryJob({{ item.job.id }})">Retry</button>
-                    {% endif %}
-                    <button class="btn btn-ghost" onclick="deleteJob({{ item.job.id }})" title="Delete job">Del</button>
-                    {% if item.job.error_message %}
-                    <button class="btn btn-ghost" onclick="showJobError({{ item.job.id }}, `{{ item.job.error_message | replace('`', '\\`') | replace('\n', '\\n') }}`)" title="View error">Err</button>
-                    {% endif %}
-                </div>
-            </td>
-        </tr>
-        {% endfor %}
-    </tbody>
+    <table class="t is-jobs block">
+        <thead><tr><th scope="col" style="width: 40%">Episode</th><th scope="col">Worker</th><th scope="col">Progress</th><th scope="col">Status</th><th scope="col">Queued</th><th scope="col" style="width: 15%">Action</th></tr></thead>
+        <tbody>
+            {% for item in jobs %}
+            {% set job = item.job %}
+            {% set state = 'stuck' if item.is_stuck else job.status.value %}
+            <tr>
+                <th scope="row">
+                    <a class="tt" href="/episodes/{{ item.episode.id }}">{{ item.episode.title }}</a>
+                    <span class="two">{{ item.feed.display_title if item.feed else 'Unknown feed' }} · {{ job.job_type.value|replace('_', ' ') }} · #{{ job.id }}</span>
+                    {% if job.error_message %}<span class="err">{{ job.error_message }}</span>{% endif %}
+                    {% if item.episode.permanent_failure %}<span class="two">Failed for good, not retried on its own.</span>{% endif %}
+                </th>
+                <td class="worker{% if not item.worker %} is-empty{% endif %}">{{ item.worker or '–' }}</td>
+                <td class="progress{% if job.status.value != 'running' %} is-empty{% endif %}">{% if job.status.value != 'running' %}<span class="mono muted">–</span>{% elif job.progress_percent is not none %}<span class="mono">{{ job.progress_percent }}%</span>{{ bar(job.progress_percent) }}{% else %}<span class="mono">working</span>{% endif %}</td>
+                <td class="state">{{ status_chip('done' if state == 'completed' else state) }}</td>
+                <td class="queued"><span class="mono">{{ job.created_at|timeago }}</span></td>
+                <td><div class="actions">
+                    {% if state == 'queued' %}<button type="button" class="btn" data-action="DELETE /api/queue/{{ job.id }}">Cancel</button>
+                    {% elif job.status.value == 'running' %}{{ action('Reset', 'POST /api/queue/' ~ job.id ~ '/reset', 'Puts the running job back into the queue. Its progress is lost.', 'Reset this job?') }}
+                    {% elif state == 'failed' %}<button type="button" class="btn" data-action="POST /api/queue/{{ job.id }}/retry">Retry</button>{% endif %}
+                    <button type="button" class="btn btn-icon" aria-label="Delete job {{ job.id }}" data-action="DELETE /api/queue/{{ job.id }}/force" data-confirm="Removes the job from the list. The episode stays." data-confirm-title="Delete this job?" data-confirm-button="Delete" data-danger>{{ icon('trash', 14) }}</button>
+                </div></td>
+            </tr>
+            {% endfor %}
+        </tbody>
     </table>
-    <p><small>Showing {{ jobs|length }} jobs</small></p>
+    {% if jobs|length >= 100 %}<p class="mono-meta">The first 100 jobs.</p>{% endif %}
     {% else %}
-    <p>No jobs found{% if current_filter != 'all' %} with status "{{ current_filter }}"{% endif %}.</p>
-    {% endif %}
-</section>
-
-<!-- Error Modal -->
-<dialog id="error-modal" class="dialog dialog-wide">
-    <section class="section">
-        <header>
-            <button class="btn btn-ghost btn-icon" type="button" aria-label="Close" onclick="document.getElementById('error-modal').close()"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
-            <h3>Error Details</h3>
-        </header>
-        <pre id="error-content"></pre>
+    <section class="blank">
+        <div class="label">{{ 'Queue' if current_filter == 'all' else 'No match' }}</div>
+        <h3>{{ {'all': 'The queue is empty.', 'running': 'Nothing is running.', 'queued': 'Nothing is waiting.', 'stuck': 'No job is stuck.', 'failed': 'No job has failed.', 'completed': 'No finished job on record.'}.get(current_filter, 'No job here.') }}</h3>
+        {% if current_filter != 'all' %}<div class="actions"><a class="btn" href="/admin/queue">All jobs</a></div>{% endif %}
     </section>
-</dialog>
+    {% endif %}
+</div>
+</section>
 {% endblock %}
 
 {% block scripts %}
-<script>
-function filterByStatus(status) {
-    if (status === 'all') {
-        window.location.href = '/admin/queue';
-    } else {
-        window.location.href = `/admin/queue?status=${status}`;
-    }
-}
+<script type="module">
+document.getElementById('cleanupJobs').addEventListener('click', async () => {
+    const answer = await showPrompt('Delete completed and failed jobs older than this many days', '7', 'Clean up old jobs', 'Delete');
+    if (answer === null) return;
+    const days = Number(answer);
+    if (!Number.isInteger(days) || days < 1) return showError('Give a whole number of days, 1 or more.');
+    await submitAndReload('DELETE', `/api/queue/batch/completed?older_than_days=${days}`);
+});
+{% if current_filter in ['running', 'stuck', 'all'] and (job_counts.get('running') or queued) %}autoReload(10000);{% endif %}
 
-async function queueAllPending() {
-    if (!await showConfirm('Queue all new episodes for processing?', 'Queue All')) return;
-
-    try {
-        const response = await fetch('/api/queue/batch/all/process', {method: 'POST'});
-        const data = await response.json();
-
-        if (response.ok) {
-            showSuccess(data.message);
-            setTimeout(() => window.location.reload(), 1500);
-        } else {
-            showError(data.detail);
-        }
-    } catch (error) {
-        showError(error.message);
-    }
-}
-
-async function cancelJob(jobId) {
-    if (!await showConfirm('Cancel this job?', 'Cancel Job')) return;
-
-    try {
-        const response = await fetch(`/api/queue/${jobId}`, {method: 'DELETE'});
-        const data = await response.json();
-
-        if (response.ok) {
-            window.location.reload();
-        } else {
-            showError(data.detail);
-        }
-    } catch (error) {
-        showError(error.message);
-    }
-}
-
-async function resetJob(jobId) {
-    if (!await showConfirm('Reset this running job back to queued?', 'Reset Job')) return;
-
-    try {
-        const response = await fetch(`/api/queue/${jobId}/reset`, {method: 'POST'});
-        const data = await response.json();
-
-        if (response.ok) {
-            window.location.reload();
-        } else {
-            showError(data.detail);
-        }
-    } catch (error) {
-        showError(error.message);
-    }
-}
-
-async function retryJob(jobId) {
-    if (!await showConfirm('Retry this failed job?', 'Retry Job')) return;
-
-    try {
-        const response = await fetch(`/api/queue/${jobId}/retry`, {method: 'POST'});
-        const data = await response.json();
-
-        if (response.ok) {
-            window.location.reload();
-        } else {
-            showError(data.detail);
-        }
-    } catch (error) {
-        showError(error.message);
-    }
-}
-
-async function deleteJob(jobId) {
-    if (!await showConfirm('Delete this job permanently?', 'Delete Job', 'Delete')) return;
-
-    try {
-        const response = await fetch(`/api/queue/${jobId}/force`, {method: 'DELETE'});
-        const data = await response.json();
-
-        if (response.ok) {
-            window.location.reload();
-        } else {
-            showError(data.detail);
-        }
-    } catch (error) {
-        showError(error.message);
-    }
-}
-
-async function resetAllStuck() {
-    if (!await showConfirm('Reset all stuck jobs back to queued? This will allow them to be processed again.', 'Reset Stuck Jobs')) return;
-
-    try {
-        const response = await fetch('/api/queue/batch/reset-stuck', {method: 'POST'});
-        const data = await response.json();
-
-        if (response.ok) {
-            showSuccess(data.message);
-            setTimeout(() => window.location.reload(), 1500);
-        } else {
-            showError(data.detail);
-        }
-    } catch (error) {
-        showError(error.message);
-    }
-}
-
-async function cancelAllQueued() {
-    if (!await showConfirm('Cancel all queued jobs?', 'Cancel All')) return;
-
-    try {
-        const response = await fetch('/api/queue/batch/queued', {method: 'DELETE'});
-        const data = await response.json();
-
-        if (response.ok) {
-            showSuccess(data.message);
-            setTimeout(() => window.location.reload(), 1500);
-        } else {
-            showError(data.detail);
-        }
-    } catch (error) {
-        showError(error.message);
-    }
-}
-
-async function retryAllFailed() {
-    if (!await showConfirm('Retry all failed jobs?', 'Retry All')) return;
-
-    try {
-        const response = await fetch('/api/queue/batch/retry-failed', {method: 'POST'});
-        const data = await response.json();
-
-        if (response.ok) {
-            showSuccess(data.message);
-            setTimeout(() => window.location.reload(), 1500);
-        } else {
-            showError(data.detail);
-        }
-    } catch (error) {
-        showError(error.message);
-    }
-}
-
-async function cleanupCompleted() {
-    const days = await showPrompt('Delete completed/failed jobs older than how many days?', '7', 'Cleanup Old Jobs');
-    if (days === null) return;
-
-    const daysNum = parseInt(days);
-    if (isNaN(daysNum) || daysNum < 1) {
-        showError('Please enter a valid number of days (1 or more)');
-        return;
-    }
-
-    try {
-        const response = await fetch(`/api/queue/batch/completed?older_than_days=${daysNum}`, {method: 'DELETE'});
-        const data = await response.json();
-
-        if (response.ok) {
-            showSuccess(data.message);
-            setTimeout(() => window.location.reload(), 1500);
-        } else {
-            showError(data.detail);
-        }
-    } catch (error) {
-        showError(error.message);
-    }
-}
-
-function showJobError(jobId, errorMessage) {
-    document.getElementById('error-content').textContent = errorMessage;
-    document.getElementById('error-modal').showModal();
-}
-
-// Auto-refresh for running/stuck views
-{% if current_filter in ['running', 'stuck', 'all'] and jobs %}
-setTimeout(() => window.location.reload(), 10000);
-{% endif %}
 </script>
 {% endblock %}
