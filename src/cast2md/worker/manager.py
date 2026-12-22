@@ -15,7 +15,7 @@ from cast2md.notifications.ntfy import (
     notify_transcription_complete,
     notify_transcription_failed,
 )
-from cast2md.storage.filesystem import ensure_podcast_directories, get_transcript_path
+from cast2md.storage.episode_files import store_transcript
 from cast2md.transcription.providers import TranscriptError, TranscriptResult, try_fetch_transcript
 from cast2md.transcription.service import transcribe_episode
 
@@ -508,18 +508,8 @@ class WorkerManager:
                     episode_repo = EpisodeRepository(conn)
                     job_repo = JobRepository(conn)
 
-                    _, transcripts_dir = ensure_podcast_directories(feed.display_title)
-                    transcript_path = get_transcript_path(
-                        feed.display_title,
-                        episode.title,
-                        episode.published_at,
-                    )
-
-                    transcript_path.write_text(result.content, encoding="utf-8")
-
-                    # Update episode with transcript info
-                    episode_repo.update_transcript_from_download(
-                        episode.id, str(transcript_path), result.source
+                    transcript_path = store_transcript(
+                        conn, feed, episode, result.content, source=result.source
                     )
                     episode_repo.update_status(episode.id, EpisodeStatus.COMPLETED)
 
@@ -720,18 +710,8 @@ class WorkerManager:
         if result:
             try:
                 # Save the downloaded transcript
-                _, transcripts_dir = ensure_podcast_directories(feed.title)
-                transcript_path = get_transcript_path(
-                    feed.title,
-                    episode.title,
-                    episode.published_at,
-                )
-
-                transcript_path.write_text(result.content, encoding="utf-8")
-
-                # Update episode with transcript info
-                episode_repo.update_transcript_from_download(
-                    episode.id, str(transcript_path), result.source
+                transcript_path = store_transcript(
+                    conn, feed, episode, result.content, source=result.source
                 )
                 episode_repo.update_status(episode.id, EpisodeStatus.COMPLETED)
 

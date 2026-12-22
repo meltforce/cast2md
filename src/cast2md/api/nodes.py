@@ -464,7 +464,7 @@ def complete_job(
     from cast2md.db.models import EpisodeStatus
     from cast2md.db.repository import FeedRepository
     from cast2md.search.repository import TranscriptSearchRepository
-    from cast2md.storage.filesystem import ensure_podcast_directories, get_transcript_path
+    from cast2md.storage.episode_files import store_transcript
 
     logger = logging.getLogger(__name__)
 
@@ -488,25 +488,9 @@ def complete_job(
         if not episode:
             raise HTTPException(status_code=404, detail="Episode not found")
 
-        # Get feed info for storage path
-        feed_repo = FeedRepository(conn)
-        feed = feed_repo.get_by_id(episode.feed_id)
-        feed_title = feed.display_title if feed else "unknown"
-
-        # Ensure directories exist
-        ensure_podcast_directories(feed_title)
-
-        # Get transcript path and save
-        transcript_path = get_transcript_path(
-            feed_title,
-            episode.title,
-            episode.published_at,
-        )
-        transcript_path.write_text(request.transcript_text, encoding="utf-8")
-
-        # Update episode with transcript path and model info
-        episode_repo.update_transcript_path_and_model(
-            episode.id, str(transcript_path), request.whisper_model or "unknown"
+        feed = FeedRepository(conn).get_by_id(episode.feed_id)
+        transcript_path = store_transcript(
+            conn, feed, episode, request.transcript_text, model=request.whisper_model
         )
         episode_repo.update_status(episode.id, EpisodeStatus.COMPLETED)
 

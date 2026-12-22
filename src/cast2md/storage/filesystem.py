@@ -4,11 +4,13 @@ import logging
 import re
 import shutil
 import unicodedata
+import uuid
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
 
 from cast2md.config.settings import get_settings
+from cast2md.db.models import Episode, Feed
 
 logger = logging.getLogger(__name__)
 
@@ -55,128 +57,56 @@ def sanitize_podcast_name(name: str) -> str:
     return sanitize_filename(name, max_length=80)
 
 
-def episode_filename(title: str, published_at: datetime | None, audio_url: str) -> str:
-    """Generate a filename for an episode.
+# Sanitising loses information: "Café" and "Cafe" become the same name, and a
+# title without a Latin letter becomes "unnamed". The id behind the separator
+# keeps the paths apart. A sanitised name never contains two underscores in a
+# row, so "Show__12" can only be feed 12, never a feed titled "Show 12".
+ID_SEPARATOR = "__"
 
-    Format: {YYYY-MM-DD}_{sanitized_title}.{ext}
 
-    Args:
-        title: Episode title.
-        published_at: Episode publish date.
-        audio_url: URL to determine file extension.
+def feed_directory_name(feed: Feed) -> str:
+    """Name of the directory for the files of a feed: {display_title}__{feed_id}."""
+    return f"{sanitize_podcast_name(feed.display_title)}{ID_SEPARATOR}{feed.id}"
 
-    Returns:
-        Formatted filename.
+
+def _episode_basename(episode: Episode) -> str:
+    """{YYYY-MM-DD}_{title}__{episode_id}, without an extension."""
+    date = episode.published_at or datetime.now()
+    title = sanitize_filename(episode.title, max_length=80)
+    return f"{date:%Y-%m-%d}_{title}{ID_SEPARATOR}{episode.id}"
+
+
+def _audio_extension(audio_url: str) -> str:
+    path = urlparse(audio_url).path.lower()
+    for extension in ("mp3", "m4a", "wav", "ogg", "opus"):
+        if f".{extension}" in path:
+            return extension
+    return "mp3"
+
+
+def get_audio_path(feed: Feed, episode: Episode, audio_url: str) -> Path:
+    """Path for the audio file of an episode; the directory is created.
+
+    Files from before the ids keep their old path, so code that needs an
+    existing file reads `episode.audio_path`.
     """
-    # Get date prefix
-    if published_at:
-        date_str = published_at.strftime("%Y-%m-%d")
-    else:
-        date_str = datetime.now().strftime("%Y-%m-%d")
-
-    # Sanitize title
-    safe_title = sanitize_filename(title, max_length=80)
-
-    # Extract extension from URL
-    parsed = urlparse(audio_url)
-    path = parsed.path.lower()
-
-    if ".mp3" in path:
-        ext = "mp3"
-    elif ".m4a" in path:
-        ext = "m4a"
-    elif ".wav" in path:
-        ext = "wav"
-    elif ".ogg" in path:
-        ext = "ogg"
-    elif ".opus" in path:
-        ext = "opus"
-    else:
-        ext = "mp3"  # Default
-
-    return f"{date_str}_{safe_title}.{ext}"
+    directory = get_settings().storage_path / "audio" / feed_directory_name(feed)
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory / f"{_episode_basename(episode)}.{_audio_extension(audio_url)}"
 
 
-def get_audio_path(
-    podcast_name: str, episode_title: str, published_at: datetime | None, audio_url: str
-) -> Path:
-    """Get the full path for storing an episode's audio file.
+def get_transcript_path(feed: Feed, episode: Episode) -> Path:
+    """Path for the transcript of an episode; the directory is created.
 
-    Structure: {storage_path}/audio/{podcast_name}/{filename}
-
-    Args:
-        podcast_name: Name of the podcast.
-        episode_title: Episode title.
-        published_at: Episode publish date.
-        audio_url: Audio URL for extension detection.
-
-    Returns:
-        Full path to the audio file.
+    As with audio, an existing file is found through `episode.transcript_path`.
     """
-    settings = get_settings()
-    safe_podcast = sanitize_podcast_name(podcast_name)
-    filename = episode_filename(episode_title, published_at, audio_url)
-
-    return settings.storage_path / "audio" / safe_podcast / filename
-
-
-def get_transcript_path(
-    podcast_name: str, episode_title: str, published_at: datetime | None
-) -> Path:
-    """Get the full path for storing an episode's transcript.
-
-    Structure: {storage_path}/transcripts/{podcast_name}/{filename}
-
-    Args:
-        podcast_name: Name of the podcast.
-        episode_title: Episode title.
-        published_at: Episode publish date.
-
-    Returns:
-        Full path to the transcript file (markdown).
-    """
-    settings = get_settings()
-    safe_podcast = sanitize_podcast_name(podcast_name)
-
-    # Generate filename similar to audio but with .md extension
-    if published_at:
-        date_str = published_at.strftime("%Y-%m-%d")
-    else:
-        date_str = datetime.now().strftime("%Y-%m-%d")
-
-    safe_title = sanitize_filename(episode_title, max_length=80)
-    filename = f"{date_str}_{safe_title}.md"
-
-    return settings.storage_path / "transcripts" / safe_podcast / filename
-
-
-def ensure_podcast_directories(podcast_name: str) -> tuple[Path, Path]:
-    """Create the directory structure for a podcast.
-
-    Structure:
-        {storage_path}/audio/{podcast_name}/
-        {storage_path}/transcripts/{podcast_name}/
-
-    Args:
-        podcast_name: Name of the podcast.
-
-    Returns:
-        Tuple of (audio_dir, transcripts_dir).
-    """
-    settings = get_settings()
-    safe_podcast = sanitize_podcast_name(podcast_name)
-
-    audio_dir = settings.storage_path / "audio" / safe_podcast
-    transcripts_dir = settings.storage_path / "transcripts" / safe_podcast
-
-    audio_dir.mkdir(parents=True, exist_ok=True)
-    transcripts_dir.mkdir(parents=True, exist_ok=True)
-
-    return audio_dir, transcripts_dir
+    directory = get_settings().storage_path / "transcripts" / feed_directory_name(feed)
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory / f"{_episode_basename(episode)}.md"
 
 
 def get_temp_download_path(filename: str) -> Path:
-    """Get a temporary path for downloading.
+    """Get a temporary path for downloading, a new one for every attempt.
 
     Args:
         filename: The target filename.
@@ -186,45 +116,7 @@ def get_temp_download_path(filename: str) -> Path:
     """
     settings = get_settings()
     settings.temp_download_path.mkdir(parents=True, exist_ok=True)
-    return settings.temp_download_path / f".downloading_{filename}"
-
-
-def rename_podcast_directories(old_name: str, new_name: str) -> bool:
-    """Rename podcast directories when custom_title changes.
-
-    Renames:
-        {storage_path}/audio/{old_name}/ → {storage_path}/audio/{new_name}/
-        {storage_path}/transcripts/{old_name}/ → {storage_path}/transcripts/{new_name}/
-
-    Args:
-        old_name: The old podcast name (display title).
-        new_name: The new podcast name (display title).
-
-    Returns:
-        True if any directories were renamed, False if source didn't exist.
-
-    Raises:
-        OSError: If target directory already exists.
-    """
-    settings = get_settings()
-    safe_old = sanitize_podcast_name(old_name)
-    safe_new = sanitize_podcast_name(new_name)
-
-    if safe_old == safe_new:
-        return False  # No change needed
-
-    renamed = False
-    for subdir in ["audio", "transcripts"]:
-        old_path = settings.storage_path / subdir / safe_old
-        new_path = settings.storage_path / subdir / safe_new
-
-        if old_path.exists():
-            if new_path.exists():
-                raise OSError(f"Target directory already exists: {new_path}")
-            old_path.rename(new_path)
-            renamed = True
-
-    return renamed
+    return settings.temp_download_path / f".downloading_{uuid.uuid4().hex[:8]}_{filename}"
 
 
 def get_trash_path() -> Path:
@@ -233,48 +125,13 @@ def get_trash_path() -> Path:
     return settings.storage_path / "trash"
 
 
-def move_feed_to_trash(feed_id: int, feed_title: str) -> Path | None:
-    """Move audio/ and transcripts/ subdirs for a feed to trash.
+def new_trash_directory(feed: Feed) -> Path:
+    """Path of the trash entry for a feed that is being deleted; not created.
 
     Structure: {storage_path}/trash/{feed_slug}_{feed_id}_{timestamp}/
-
-    Args:
-        feed_id: The feed ID.
-        feed_title: The feed title (for naming the trash folder).
-
-    Returns:
-        Path to the trash folder if files were moved, None if no files existed.
     """
-    settings = get_settings()
-    safe_name = sanitize_podcast_name(feed_title)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    trash_dir = get_trash_path() / f"{safe_name}_{feed_id}_{timestamp}"
-
-    audio_dir = settings.storage_path / "audio" / safe_name
-    transcripts_dir = settings.storage_path / "transcripts" / safe_name
-
-    moved = False
-
-    # Move audio directory if it exists
-    if audio_dir.exists() and any(audio_dir.iterdir()):
-        trash_dir.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(audio_dir), str(trash_dir / "audio"))
-        moved = True
-        logger.info(f"Moved audio to trash: {trash_dir / 'audio'}")
-
-    # Move transcripts directory if it exists
-    if transcripts_dir.exists() and any(transcripts_dir.iterdir()):
-        trash_dir.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(transcripts_dir), str(trash_dir / "transcripts"))
-        moved = True
-        logger.info(f"Moved transcripts to trash: {trash_dir / 'transcripts'}")
-
-    # Clean up empty parent directories
-    for dir_path in [audio_dir, transcripts_dir]:
-        if dir_path.exists() and not any(dir_path.iterdir()):
-            dir_path.rmdir()
-
-    return trash_dir if moved else None
+    return get_trash_path() / f"{sanitize_podcast_name(feed.display_title)}_{feed.id}_{timestamp}"
 
 
 def cleanup_old_trash(days: int = 30) -> int:

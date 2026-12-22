@@ -199,7 +199,7 @@ def get_feed(feed_id: int):
 
 @router.patch("/{feed_id}", response_model=FeedResponse)
 def update_feed(feed_id: int, feed_data: FeedUpdate):
-    """Update feed custom title and rename storage directories."""
+    """Update feed custom title and move the files to the matching directory."""
     with get_db() as conn:
         repo = FeedRepository(conn)
         episode_repo = EpisodeRepository(conn)
@@ -208,35 +208,12 @@ def update_feed(feed_id: int, feed_data: FeedUpdate):
         if not feed:
             raise HTTPException(status_code=404, detail="Feed not found")
 
-        # Get old display_title before update
-        old_display_title = feed.display_title
-        new_custom_title = feed_data.custom_title
+        renamed = repo.update(feed_id, custom_title=feed_data.custom_title)
+        if renamed.display_title != feed.display_title:
+            from cast2md.storage.episode_files import move_to_current_title
 
-        # Determine new display_title
-        new_display_title = new_custom_title if new_custom_title else feed.title
-
-        # Rename directories and update episode paths if display_title changed
-        if old_display_title != new_display_title:
-            from cast2md.storage.filesystem import (
-                rename_podcast_directories,
-                sanitize_podcast_name,
-            )
-
-            old_dir_name = sanitize_podcast_name(old_display_title)
-            new_dir_name = sanitize_podcast_name(new_display_title)
-
-            # Only proceed if sanitized names are different
-            if old_dir_name != new_dir_name:
-                try:
-                    rename_podcast_directories(old_display_title, new_display_title)
-                except OSError as e:
-                    raise HTTPException(status_code=409, detail=str(e))
-
-                # Update episode paths in database to match new directory names
-                episode_repo.update_paths_for_feed_rename(feed_id, old_dir_name, new_dir_name)
-
-        # Update database
-        feed = repo.update(feed_id, custom_title=new_custom_title)
+            move_to_current_title(conn, renamed)
+        feed = renamed
 
         episode_count = episode_repo.count_by_feed(feed_id)
         return FeedResponse.from_feed(feed, episode_count)
@@ -252,15 +229,16 @@ def delete_feed(feed_id: int):
         if not feed:
             raise HTTPException(status_code=404, detail="Feed not found")
 
-        # Move files to trash before deleting from database
-        from cast2md.storage.filesystem import move_feed_to_trash
+        from cast2md.storage.episode_files import files_of_feed, move_to_trash
 
-        trash_path = move_feed_to_trash(feed_id, feed.display_title)
+        # The paths are in the episodes, which go with the feed
+        files = files_of_feed(conn, feed_id)
 
         deleted = repo.delete(feed_id)
         if not deleted:
             raise HTTPException(status_code=500, detail="Failed to delete feed")
 
+    trash_path = move_to_trash(feed, files)
     if trash_path:
         return MessageResponse(message=f"Feed '{feed.title}' deleted. Files moved to trash.")
     return MessageResponse(message=f"Feed '{feed.title}' deleted")

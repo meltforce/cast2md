@@ -13,6 +13,7 @@ from cast2md.download.downloader import download_episode
 from cast2md.export.formats import export_transcript
 from cast2md.search.parser import format_segments, format_time_range
 from cast2md.search.repository import TranscriptSearchRepository
+from cast2md.storage.episode_files import TranscriptMissingError, delete_audio
 from cast2md.transcription.service import transcribe_episode
 
 router = APIRouter(prefix="/api", tags=["episodes"])
@@ -336,7 +337,7 @@ def list_episodes_by_status(
 
 @router.delete("/episodes/{episode_id}/audio", response_model=MessageResponse)
 def delete_episode_audio(episode_id: int):
-    """Delete audio file for an episode (only if transcript exists).
+    """Delete audio file for an episode (only if its transcript can be read).
 
     Preserves the audio_url for potential re-download later.
     """
@@ -350,19 +351,17 @@ def delete_episode_audio(episode_id: int):
     if not episode.transcript_path:
         raise HTTPException(status_code=400, detail="Cannot delete audio - no transcript available")
 
-    if not episode.audio_path:
-        return MessageResponse(message="No audio file to delete")
-
-    # Delete the file
-    audio_file = Path(episode.audio_path)
-    if audio_file.exists():
-        audio_file.unlink()
-
-    # Clear audio_path but keep audio_url for re-download
     with get_db() as conn:
-        repo = EpisodeRepository(conn)
-        repo.update_audio_path(episode_id, None)
+        try:
+            deleted = delete_audio(conn, episode_id)
+        except TranscriptMissingError:
+            raise HTTPException(
+                status_code=409,
+                detail="Cannot delete audio - the transcript file is missing or empty",
+            )
 
+    if not deleted:
+        return MessageResponse(message="No audio file to delete")
     return MessageResponse(message="Audio deleted successfully")
 
 

@@ -834,7 +834,7 @@ def transcribe_episode(
     from cast2md.db.connection import get_db
     from cast2md.db.models import EpisodeStatus
     from cast2md.db.repository import EpisodeRepository
-    from cast2md.storage.filesystem import ensure_podcast_directories, get_transcript_path
+    from cast2md.storage.episode_files import store_transcript
 
     if not episode.audio_path:
         raise ValueError(f"Episode {episode.id} has no audio path")
@@ -842,16 +842,6 @@ def transcribe_episode(
     audio_path = Path(episode.audio_path)
     if not audio_path.exists():
         raise ValueError(f"Audio file not found: {audio_path}")
-
-    # Ensure directories exist
-    _, transcripts_dir = ensure_podcast_directories(feed.title)
-
-    # Get transcript path
-    transcript_path = get_transcript_path(
-        feed.title,
-        episode.title,
-        episode.published_at,
-    )
 
     with get_db() as conn:
         repo = EpisodeRepository(conn)
@@ -864,16 +854,13 @@ def transcribe_episode(
             service = get_transcription_service()
             result = service.transcribe(audio_path, progress_callback=progress_callback)
 
-            # Write transcript to file
             markdown = result.to_markdown(
                 title=episode.title,
                 include_timestamps=include_timestamps,
             )
-            transcript_path.write_text(markdown, encoding="utf-8")
-
-            # Update episode with transcript path and model name
-            model_name = get_current_model_name()
-            repo.update_transcript_path_and_model(episode.id, str(transcript_path), model_name)
+            transcript_path = store_transcript(
+                conn, feed, episode, markdown, model=get_current_model_name()
+            )
             repo.update_status(episode.id, EpisodeStatus.COMPLETED)
 
             # Index transcript for full-text search (only if timestamps included)

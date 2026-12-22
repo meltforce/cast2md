@@ -10,11 +10,8 @@ from cast2md.config.settings import get_settings
 from cast2md.db.connection import get_db
 from cast2md.db.models import Episode, EpisodeStatus, Feed
 from cast2md.db.repository import EpisodeRepository
-from cast2md.storage.filesystem import (
-    ensure_podcast_directories,
-    episode_filename,
-    get_temp_download_path,
-)
+from cast2md.storage.episode_files import record_audio
+from cast2md.storage.filesystem import get_audio_path, get_temp_download_path
 
 logger = logging.getLogger(__name__)
 
@@ -221,9 +218,6 @@ def download_episode(episode: Episode, feed: Feed) -> Path:
     Raises:
         Exception: If download fails.
     """
-    # Ensure podcast directories exist
-    audio_dir, _ = ensure_podcast_directories(feed.title)
-
     # Refresh audio URL from feed (handles expiring signed URLs)
     audio_url = episode.audio_url
     fresh_url = refresh_audio_url_from_feed(feed, episode.guid)
@@ -231,14 +225,8 @@ def download_episode(episode: Episode, feed: Feed) -> Path:
         logger.info(f"Refreshed audio URL for episode {episode.id}")
         audio_url = fresh_url
 
-    # Generate filename and paths
-    filename = episode_filename(
-        episode.title,
-        episode.published_at,
-        audio_url,
-    )
-    dest_path = audio_dir / filename
-    temp_path = get_temp_download_path(filename)
+    dest_path = get_audio_path(feed, episode, audio_url)
+    temp_path = get_temp_download_path(dest_path.name)
 
     with get_db() as conn:
         repo = EpisodeRepository(conn)
@@ -255,7 +243,7 @@ def download_episode(episode: Episode, feed: Feed) -> Path:
             download_file_sync(audio_url, dest_path, temp_path)
 
             # Update episode with path and status
-            repo.update_audio_path(episode.id, str(dest_path))
+            record_audio(conn, episode, dest_path)
             repo.update_status(episode.id, EpisodeStatus.AUDIO_READY)
 
             return dest_path
