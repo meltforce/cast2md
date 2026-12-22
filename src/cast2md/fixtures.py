@@ -12,7 +12,7 @@ from typing import Any
 from cast2md.db.models import EpisodeStatus
 from cast2md.db.repository import EpisodeRepository, FeedRepository
 from cast2md.search.repository import TranscriptSearchRepository
-from cast2md.storage.filesystem import ensure_podcast_directories, get_transcript_path
+from cast2md.storage.episode_files import store_transcript
 
 logger = logging.getLogger(__name__)
 
@@ -136,7 +136,6 @@ def seed_fixtures(conn: Any) -> int:
     written = 0
     for url, feed_title, feed_description, fixture_episodes in FIXTURES:
         feed = feeds.create(url=url, title=feed_title, description=feed_description)
-        ensure_podcast_directories(feed_title)
         for item in fixture_episodes:
             episode = episodes.create(
                 feed_id=feed.id,
@@ -148,9 +147,9 @@ def seed_fixtures(conn: Any) -> int:
                 published_at=item.published_at,
             )
             if item.transcript:
-                path = get_transcript_path(feed_title, item.title, item.published_at)
-                path.write_text(item.transcript, encoding="utf-8")
-                episodes.update_transcript_from_download(episode.id, str(path), "podcast2.0:vtt")
+                path = store_transcript(
+                    conn, feed, episode, item.transcript, source="podcast2.0:vtt"
+                )
                 search.index_episode(episode.id, str(path))
             episodes.update_status(episode.id, item.status, item.error)
             written += 1

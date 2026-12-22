@@ -520,64 +520,6 @@ class EpisodeRepository:
         )
         return cursor.fetchone()[0]
 
-    def update_paths_for_feed_rename(
-        self, feed_id: int, old_dir_name: str, new_dir_name: str
-    ) -> int:
-        """Update all episode paths when a feed directory is renamed.
-
-        Replaces the old directory name with the new one in audio_path and
-        transcript_path for all episodes of the given feed.
-
-        Args:
-            feed_id: The feed ID whose episodes to update.
-            old_dir_name: The old sanitized directory name.
-            new_dir_name: The new sanitized directory name.
-
-        Returns:
-            Number of episodes updated.
-        """
-        now = datetime.now().isoformat()
-
-        # Update audio_path
-        cursor = execute(
-            self.conn,
-            """
-            UPDATE episode
-            SET audio_path = REPLACE(audio_path, %s, %s),
-                updated_at = %s
-            WHERE feed_id = %s AND audio_path IS NOT NULL AND audio_path LIKE %s
-            """,
-            (
-                f"/{old_dir_name}/",
-                f"/{new_dir_name}/",
-                now,
-                feed_id,
-                f"%/{old_dir_name}/%",
-            ),
-        )
-        audio_updated = cursor.rowcount
-
-        # Update transcript_path
-        cursor = execute(
-            self.conn,
-            """
-            UPDATE episode
-            SET transcript_path = REPLACE(transcript_path, %s, %s),
-                updated_at = %s
-            WHERE feed_id = %s AND transcript_path IS NOT NULL AND transcript_path LIKE %s
-            """,
-            (
-                f"/{old_dir_name}/",
-                f"/{new_dir_name}/",
-                now,
-                feed_id,
-                f"%/{old_dir_name}/%",
-            ),
-        )
-
-        self.conn.commit()
-        return max(audio_updated, cursor.rowcount)
-
     def exists(self, feed_id: int, guid: str) -> bool:
         """Check if episode already exists."""
         cursor = execute(
