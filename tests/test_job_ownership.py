@@ -8,10 +8,12 @@ owner is never worked on again.
 import importlib
 import threading
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
+from cast2md.config.settings import get_settings
 from cast2md.db.connection import get_db
 from cast2md.db.models import EpisodeStatus, JobStatus, JobType
 from cast2md.db.repository import JobRepository, TranscriberNodeRepository
@@ -23,8 +25,9 @@ def client(db_conn):
 
 
 @pytest.fixture
-def nodes(db_conn):
+def nodes(db_conn, monkeypatch):
     """Two registered nodes; returns their ids. The API key is `key-<id>`."""
+    monkeypatch.setattr("cast2md.api.nodes._unnamed_claims", {})
     repo = TranscriberNodeRepository(db_conn)
     ids = ["node-a", "node-b"]
     for node_id in ids:
@@ -240,3 +243,227 @@ def test_retry_of_a_job_with_an_active_successor_is_a_conflict(client, conflicti
     response = client.post(f"/api/queue/{conflicting_failures[0][0]}/retry")
     assert response.status_code == 409
     assert "active job" in response.json()["detail"]
+
+
+@pytest.fixture
+def storage(tmp_path, monkeypatch):
+    monkeypatch.setattr(get_settings(), "storage_path", tmp_path)
+
+
+def post(client, node_id, path, **body):
+    return client.post(
+        f"/api/nodes/{path}", headers={"X-Transcriber-Key": f"key-{node_id}"}, json=body
+    )
+
+
+def complete(client, node_id, job_id, text, model="base"):
+    return post(
+        client,
+        node_id,
+        f"jobs/{job_id}/complete",
+        transcript_text=f"**[00:00]** {text}\n",
+        whisper_model=model,
+    )
+
+
+def heartbeat(client, node_id, *job_ids, current=None):
+    body = {"current_job_id": current, "claimed_job_ids": list(job_ids)}
+    assert post(client, node_id, f"{node_id}/heartbeat", **body).status_code == 200
+
+
+def test_a_repeated_result_does_not_replace_a_newer_transcript(
+    client, nodes, storage, job_repo, episode_repo, search_repo, sample_episode
+):
+    jobs = []
+    for text in ("older", "newer"):
+        jobs.append(job_repo.create(sample_episode.id, JobType.TRANSCRIBE).id)
+        claim(client, "node-b")
+        assert complete(client, "node-b", jobs[-1], text, model=text).status_code == 200
+
+    assert complete(client, "node-b", jobs[0], "older", model="older").status_code == 409
+
+    episode = episode_repo.get_by_id(sample_episode.id)
+    assert "newer" in Path(episode.transcript_path).read_text()
+    assert episode.transcript_model == "newer"
+    assert [s.text for s in search_repo.get_segments(episode.id)] == ["newer"]
+
+
+def test_a_finished_job_takes_no_further_reports(
+    client, nodes, storage, job_repo, episode_repo, sample_episode
+):
+    job = job_repo.create(sample_episode.id, JobType.TRANSCRIBE)
+    claim(client, "node-a")
+    complete(client, "node-a", job.id, "text")
+    before = job_repo.get_by_id(job.id)
+
+    path = f"jobs/{job.id}"
+    assert post(client, "node-a", f"{path}/fail", error_message="late").status_code == 409
+    assert post(client, "node-a", f"{path}/progress", progress_percent=5).status_code == 409
+    assert post(client, "node-a", f"{path}/release").status_code == 409
+
+    assert job_repo.get_by_id(job.id) == before
+    assert episode_repo.get_by_id(sample_episode.id).status == EpisodeStatus.COMPLETED
+
+
+def test_a_result_that_cannot_be_stored_leaves_the_job_running(
+    client, nodes, monkeypatch, job_repo, sample_episode
+):
+    def fail(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("cast2md.storage.episode_files.store_transcript", fail)
+    job = job_repo.create(sample_episode.id, JobType.TRANSCRIBE)
+    claim(client, "node-a")
+
+    with pytest.raises(OSError):
+        complete(client, "node-a", job.id, "text")
+
+    assert job_repo.get_by_id(job.id).status == JobStatus.RUNNING
+
+
+def test_a_repeated_embedding_result_is_rejected(
+    client, nodes, db_conn, job_repo, search_repo, sample_episode
+):
+    def embeddings(start):
+        return [{"text": "t", "start": start, "end": start + 1, "embedding": [1.0] * 384}]
+
+    job = job_repo.create(sample_episode.id, JobType.EMBED)
+    claim(client, "node-a", "claim-embed")
+    path = f"jobs/{job.id}/complete-embed"
+
+    assert post(client, "node-a", path, embeddings=embeddings(1)).status_code == 200
+    assert post(client, "node-a", path, embeddings=embeddings(2)).status_code == 409
+
+    cursor = db_conn.cursor()
+    cursor.execute("SELECT segment_start FROM segment_embeddings")
+    assert cursor.fetchall() == [(1.0,)]
+
+
+@pytest.mark.parametrize("job_type", list(JobType))
+def test_the_timeout_of_the_nodes_leaves_local_jobs_alone(
+    db_conn, job_repo, sample_episode, job_type
+):
+    for attempts in (0, 10):
+        job = job_repo.create(sample_episode.id, job_type)
+        job_repo.claim_next_job(job_type)
+        db_conn.cursor().execute("UPDATE job_queue SET attempts = %s", (attempts,))
+        backdate(db_conn, job.id, "started_at")
+
+        assert job_repo.reclaim_stale_jobs(timeout_minutes=30) == (0, 0)
+        assert job_repo.get_by_id(job.id).assigned_node_id == "local"
+        job_repo.delete(job.id)
+
+
+def test_a_late_local_result_does_not_touch_the_job_of_a_node(
+    client, nodes, storage, tmp_path, monkeypatch, job_repo, episode_repo, sample_episode
+):
+    """Somebody resets the job in the queue page while the server works on it."""
+    from cast2md.transcription import service
+    from cast2md.worker.manager import WorkerManager
+
+    audio = tmp_path / "a.mp3"
+    audio.write_bytes(b"x")
+    episode_repo.update_audio_path(sample_episode.id, str(audio))
+    job = job_repo.create(sample_episode.id, JobType.TRANSCRIBE)
+    job_repo.claim_next_job(JobType.TRANSCRIBE)
+
+    class Service:
+        def transcribe(self, path, progress_callback=None):
+            job_repo.force_reset(job.id)
+            assert claim(client, "node-a")["job_id"] == job.id
+            return service.TranscriptResult([service.TranscriptSegment(0, 1, "late")], "en", 1.0)
+
+    monkeypatch.setattr(service, "get_transcription_service", Service)
+    WorkerManager.__new__(WorkerManager)._process_transcribe_job(job.id, sample_episode.id)
+
+    current = job_repo.get_by_id(job.id)
+    assert (current.status, current.assigned_node_id) == (JobStatus.RUNNING, "node-a")
+    assert episode_repo.get_by_id(sample_episode.id).transcript_path is None
+    assert complete(client, "node-a", job.id, "text").status_code == 200
+
+
+def test_a_node_job_without_progress_is_reclaimed_and_its_result_rejected(
+    client, nodes, storage, db_conn, job_repo, episode_repo, sample_episode
+):
+    job = job_repo.create(sample_episode.id, JobType.TRANSCRIBE)
+    claim(client, "node-a")
+    backdate(db_conn, job.id, "started_at")
+    heartbeat(client, "node-a", job.id, current=job.id)
+
+    assert job_repo.reclaim_stale_jobs(timeout_minutes=30) == (1, 0)
+    assert complete(client, "node-a", job.id, "late").status_code == 403
+    assert claim(client, "node-b")["job_id"] == job.id
+    assert complete(client, "node-a", job.id, "late").status_code == 403
+    assert episode_repo.get_by_id(sample_episode.id).transcript_path is None
+
+
+@pytest.mark.parametrize("sign", ["progress", "waiting"])
+def test_a_node_job_with_a_sign_of_life_is_kept(
+    client, nodes, db_conn, job_repo, sample_episode, sign
+):
+    job = job_repo.create(sample_episode.id, JobType.TRANSCRIBE)
+    claim(client, "node-a")
+    backdate(db_conn, job.id, "started_at")
+    if sign == "progress":
+        post(client, "node-a", f"jobs/{job.id}/progress", progress_percent=50)
+    else:
+        heartbeat(client, "node-a", job.id, 999, current=999)
+
+    assert job_repo.reclaim_stale_jobs(timeout_minutes=30) == (0, 0)
+
+    backdate(db_conn, job.id, "last_seen_at")
+    assert job_repo.reclaim_stale_jobs(timeout_minutes=30) == (1, 0)
+
+
+def test_a_node_has_at_least_the_length_of_the_episode(
+    client, nodes, db_conn, job_repo, sample_episode
+):
+    job = job_repo.create(sample_episode.id, JobType.TRANSCRIBE)
+    claim(client, "node-a")
+    backdate(db_conn, job.id, "started_at")  # three hours ago
+
+    for hours, expected in ((4, (0, 0)), (2, (1, 0))):
+        db_conn.cursor().execute("UPDATE episode SET duration_seconds = %s", (hours * 3600,))
+        db_conn.commit()
+        assert job_repo.reclaim_stale_jobs(timeout_minutes=30) == expected
+
+
+def test_a_heartbeat_from_before_the_claim_does_not_release_the_job(
+    client, nodes, job_repo, sample_episode
+):
+    heartbeat(client, "node-a")
+    job = job_repo.create(sample_episode.id, JobType.TRANSCRIBE)
+    claim(client, "node-a")
+    heartbeat(client, "node-a")  # composed before the claim, processed after it
+
+    assert not claim(client, "node-b")["has_job"]
+
+    heartbeat(client, "node-a", job.id, current=job.id)
+    heartbeat(client, "node-a")
+    assert job_repo.get_by_id(job.id).assigned_node_id == "node-a"
+
+
+def test_a_restarted_node_loses_its_jobs_with_the_second_heartbeat(
+    client, nodes, job_repo, sample_episode
+):
+    job = job_repo.create(sample_episode.id, JobType.TRANSCRIBE)
+    claim(client, "node-a")
+
+    heartbeat(client, "node-a")
+    heartbeat(client, "node-a")
+
+    assert_free(job_repo.get_by_id(job.id))
+    # The same node claims it again: what was missing was the earlier claim
+    claim(client, "node-a")
+    heartbeat(client, "node-a")
+    assert job_repo.get_by_id(job.id).assigned_node_id == "node-a"
+
+
+def test_heartbeats_leave_embedding_jobs_alone(client, nodes, job_repo, sample_episode):
+    job = job_repo.create(sample_episode.id, JobType.EMBED)
+    claim(client, "node-a", "claim-embed")
+
+    for _ in range(3):
+        heartbeat(client, "node-a")
+
+    assert job_repo.get_by_id(job.id).assigned_node_id == "node-a"

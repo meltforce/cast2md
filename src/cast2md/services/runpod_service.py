@@ -1177,8 +1177,7 @@ tail -f /dev/null
 
                 jobs = job_repo.get_jobs_by_node(node.id)
                 for job in jobs:
-                    if job.status == JobStatus.RUNNING:
-                        job_repo.release_job(job.id)
+                    if job.status == JobStatus.RUNNING and job_repo.release_job(job.id, node.id):
                         released += 1
                         logger.info(f"Released job {job.id} from node {node_name}")
 

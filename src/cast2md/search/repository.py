@@ -3,6 +3,7 @@
 import logging
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -412,7 +413,11 @@ class TranscriptSearchRepository:
         return episodes_indexed, segments_indexed
 
     def index_episode_embeddings(
-        self, episode_id: int, transcript_path: str, model_name: str | None = None
+        self,
+        episode_id: int,
+        transcript_path: str,
+        model_name: str | None = None,
+        before_store: Callable[[Connection], None] | None = None,
     ) -> int:
         """Generate and store embeddings for a transcript's segments.
 
@@ -420,6 +425,8 @@ class TranscriptSearchRepository:
             episode_id: Episode ID to index.
             transcript_path: Path to transcript markdown file.
             model_name: Embedding model name (defaults to configured model).
+            before_store: Called in the transaction that stores the embeddings;
+                an exception discards them.
 
         Returns:
             Number of segments embedded.
@@ -451,19 +458,34 @@ class TranscriptSearchRepository:
             return 0
         feed_id = episode.feed_id
 
-        # Remove existing embeddings for this episode
-        cursor = self.conn.cursor()
-        cursor.execute(
-            "DELETE FROM segment_embeddings WHERE episode_id = %s",
-            (episode_id,),
-        )
-
         # Generate embeddings in batch (numpy arrays for PostgreSQL)
         texts = [seg.text for seg in segments]
         embeddings = generate_embeddings_batch(texts, model_name, as_numpy=True)
 
-        # Insert embeddings
-        for segment, embedding in zip(segments, embeddings):
+        rows = [
+            (float(segment.start), float(segment.end), text_hash(segment.text), embedding)
+            for segment, embedding in zip(segments, embeddings)
+        ]
+        self._replace_embeddings(episode_id, feed_id, model_name, rows, before_store)
+        return len(rows)
+
+    def _replace_embeddings(
+        self,
+        episode_id: int,
+        feed_id: int,
+        model_name: str,
+        rows: list[tuple],
+        before_store: Callable[[Connection], None] | None,
+    ) -> None:
+        """Store [(start, end, text hash, embedding)] in place of the present ones."""
+        # The inserts lock the episode anyway. A new transcript locks it before
+        # the embedding job, so the order has to be the same here.
+        execute(self.conn, "SELECT 1 FROM episode WHERE id = %s FOR KEY SHARE", (episode_id,))
+        if before_store:
+            before_store(self.conn)
+        cursor = self.conn.cursor()
+        cursor.execute("DELETE FROM segment_embeddings WHERE episode_id = %s", (episode_id,))
+        for start, end, segment_hash, embedding in rows:
             cursor.execute(
                 """
                 INSERT INTO segment_embeddings
@@ -472,19 +494,9 @@ class TranscriptSearchRepository:
                 ON CONFLICT (episode_id, segment_start, segment_end)
                 DO UPDATE SET embedding = EXCLUDED.embedding, text_hash = EXCLUDED.text_hash
                 """,
-                (
-                    episode_id,
-                    feed_id,
-                    float(segment.start),
-                    float(segment.end),
-                    text_hash(segment.text),
-                    model_name,
-                    embedding,
-                ),
+                (episode_id, feed_id, start, end, segment_hash, model_name, embedding),
             )
-
         self.conn.commit()
-        return len(segments)
 
     def remove_episode_embeddings(self, episode_id: int) -> int:
         """Remove all embeddings for an episode.
@@ -521,7 +533,12 @@ class TranscriptSearchRepository:
             # Table doesn't exist (embeddings not available)
             return 0
 
-    def store_embeddings_from_node(self, episode_id: int, embeddings: list[dict]) -> int:
+    def store_embeddings_from_node(
+        self,
+        episode_id: int,
+        embeddings: list[dict],
+        before_store: Callable[[Connection], None] | None = None,
+    ) -> int:
         """Store embeddings received from a remote node.
 
         Args:
@@ -532,6 +549,7 @@ class TranscriptSearchRepository:
                 - start: Segment start time
                 - end: Segment end time
                 - embedding: List of floats (the embedding vector)
+            before_store: As in index_episode_embeddings.
 
         Returns:
             Number of embeddings stored.
@@ -551,39 +569,17 @@ class TranscriptSearchRepository:
             raise ValueError(f"Episode {episode_id} not found")
         feed_id = episode.feed_id
 
-        # Remove existing embeddings for this episode
-        cursor = self.conn.cursor()
-        cursor.execute(
-            "DELETE FROM segment_embeddings WHERE episode_id = %s",
-            (episode_id,),
-        )
-
-        # Insert embeddings
-        for emb in embeddings:
-            # Convert embedding list to numpy array for pgvector
-            embedding_array = np.array(emb["embedding"], dtype=np.float32)
-
-            cursor.execute(
-                """
-                INSERT INTO segment_embeddings
-                (episode_id, feed_id, segment_start, segment_end, text_hash, model_name, embedding)
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
-                ON CONFLICT (episode_id, segment_start, segment_end)
-                DO UPDATE SET embedding = EXCLUDED.embedding, text_hash = EXCLUDED.text_hash
-                """,
-                (
-                    episode_id,
-                    feed_id,
-                    float(emb["start"]),
-                    float(emb["end"]),
-                    text_hash(emb["text"]),
-                    DEFAULT_MODEL_NAME,
-                    embedding_array,
-                ),
+        rows = [
+            (
+                float(emb["start"]),
+                float(emb["end"]),
+                text_hash(emb["text"]),
+                np.array(emb["embedding"], dtype=np.float32),
             )
-
-        self.conn.commit()
-        return len(embeddings)
+            for emb in embeddings
+        ]
+        self._replace_embeddings(episode_id, feed_id, DEFAULT_MODEL_NAME, rows, before_store)
+        return len(rows)
 
     def _vector_search(
         self,

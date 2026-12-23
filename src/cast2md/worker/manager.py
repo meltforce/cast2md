@@ -10,6 +10,7 @@ from psycopg2.errors import UniqueViolation
 from cast2md.config.settings import get_settings
 from cast2md.db.connection import get_db, get_db_write
 from cast2md.db.models import EpisodeStatus, Job, JobStatus, JobType
+from cast2md.db.repositories.job import LOCAL_NODE_ID, JobLostError
 from cast2md.db.repository import EpisodeRepository, FeedRepository, JobRepository
 from cast2md.download.downloader import download_episode
 from cast2md.notifications.ntfy import (
@@ -350,7 +351,7 @@ class WorkerManager:
             repo = JobRepository(conn)
             # For transcription jobs with distributed enabled, only get unassigned jobs
             local_only = job_type == JobType.TRANSCRIBE and _is_distributed_enabled()
-            return repo.claim_next_job(job_type, node_id="local", local_only=local_only)
+            return repo.claim_next_job(job_type, node_id=LOCAL_NODE_ID, local_only=local_only)
 
     def _process_download_job(self, job_id: int, episode_id: int):
         """Process a download job."""
@@ -378,7 +379,7 @@ class WorkerManager:
 
             with get_db_write() as conn:
                 job_repo = JobRepository(conn)
-                job_repo.mark_completed(job_id)
+                job_repo.mark_completed(job_id, LOCAL_NODE_ID)
                 logger.info(f"Download job {job_id} completed")
 
                 # Auto-queue transcription job
@@ -391,7 +392,7 @@ class WorkerManager:
             with get_db_write() as conn:
                 job_repo = JobRepository(conn)
                 episode_repo = EpisodeRepository(conn)
-                job_repo.mark_failed(job_id, error_str, retry=not permanent)
+                job_repo.mark_failed(job_id, error_str, retry=not permanent, node_id=LOCAL_NODE_ID)
                 if permanent:
                     episode_repo.mark_permanent_failure(episode_id)
 
@@ -439,24 +440,31 @@ class WorkerManager:
                 try:
                     with get_db_write() as conn:
                         job_repo = JobRepository(conn)
-                        job_repo.update_progress(job_id, progress)
+                        job_repo.update_progress(job_id, progress, LOCAL_NODE_ID)
                 except Exception as e:
                     logger.debug(f"Failed to update progress for job {job_id}: {e}")
 
         try:
             # Perform the transcription (uses its own db connection)
-            transcribe_episode(episode, feed, progress_callback=progress_callback)
+            transcribe_episode(
+                episode,
+                feed,
+                progress_callback=progress_callback,
+                before_store=lambda conn: JobRepository(conn).complete_with_result(
+                    job_id, LOCAL_NODE_ID
+                ),
+            )
+            logger.info(f"Transcription job {job_id} completed")
 
             with get_db_write() as conn:
-                job_repo = JobRepository(conn)
-                job_repo.mark_completed(job_id)
-                logger.info(f"Transcription job {job_id} completed")
-
                 # Queue embedding job for semantic search
                 self._queue_embedding(conn, episode_id)
 
             # Send success notification
             notify_transcription_complete(episode.title, feed.title)
+
+        except JobLostError as e:
+            logger.warning(f"Discarded the transcript of '{episode.title}': {e}")
 
         except Exception as e:
             import traceback
@@ -466,7 +474,7 @@ class WorkerManager:
             logger.debug(f"Traceback:\n{traceback.format_exc()}")
             with get_db_write() as conn:
                 job_repo = JobRepository(conn)
-                job_repo.mark_failed(job_id, error_detail)
+                job_repo.mark_failed(job_id, error_detail, node_id=LOCAL_NODE_ID)
 
             # Send failure notification
             notify_transcription_failed(episode.title, feed.title, error_detail)
@@ -510,6 +518,7 @@ class WorkerManager:
                     episode_repo = EpisodeRepository(conn)
                     job_repo = JobRepository(conn)
 
+                    job_repo.complete_with_result(job_id, LOCAL_NODE_ID)
                     transcript_path = store_transcript(
                         conn, feed, episode, result.content, source=result.source
                     )
@@ -525,8 +534,6 @@ class WorkerManager:
                         logger.warning(
                             f"Failed to index downloaded transcript for episode {episode.id}: {index_error}"
                         )
-
-                    job_repo.mark_completed(job_id)
 
                     # Queue embedding job for semantic search
                     self._queue_embedding(conn, episode.id)
@@ -573,7 +580,7 @@ class WorkerManager:
                         next_retry_at=next_retry,
                         failure_reason=result.error_type,
                     )
-                    job_repo.mark_completed(job_id)
+                    job_repo.mark_completed(job_id, LOCAL_NODE_ID)
 
             else:
                 # No transcript available from any provider (result is None)
@@ -616,7 +623,10 @@ class WorkerManager:
                         next_retry_at=next_retry,
                         failure_reason=failure_reason,
                     )
-                    job_repo.mark_completed(job_id)
+                    job_repo.mark_completed(job_id, LOCAL_NODE_ID)
+
+        except JobLostError as e:
+            logger.warning(f"Discarded the transcript of '{episode.title}': {e}")
 
         except Exception as e:
             logger.error(f"Transcript download job {job_id} failed: {e}")
@@ -624,7 +634,7 @@ class WorkerManager:
             try:
                 with get_db_write() as conn:
                     job_repo = JobRepository(conn)
-                    job_repo.mark_failed(job_id, str(e))
+                    job_repo.mark_failed(job_id, str(e), node_id=LOCAL_NODE_ID)
             except Exception as mark_error:
                 logger.error(f"Failed to mark job {job_id} as failed: {mark_error}")
 
@@ -668,20 +678,25 @@ class WorkerManager:
                 count = search_repo.index_episode_embeddings(
                     episode_id=episode_id,
                     transcript_path=episode.transcript_path,
+                    before_store=lambda conn: JobRepository(conn).complete_with_result(
+                        job_id, LOCAL_NODE_ID
+                    ),
                 )
-
-                job_repo = JobRepository(conn)
-                job_repo.mark_completed(job_id)
+                # Without segments there was nothing to store
+                JobRepository(conn).mark_completed(job_id, LOCAL_NODE_ID)
 
             logger.info(
                 f"Embedding job {job_id} completed: {count} segments embedded for episode {episode_id}"
             )
 
+        except JobLostError as e:
+            logger.info(f"Discarded the embeddings of episode {episode_id}: {e}")
+
         except Exception as e:
             logger.error(f"Embedding job {job_id} failed: {e}")
             with get_db_write() as conn:
                 job_repo = JobRepository(conn)
-                job_repo.mark_failed(job_id, str(e))
+                job_repo.mark_failed(job_id, str(e), node_id=LOCAL_NODE_ID)
 
     def _queue_transcription(self, conn, episode_id: int):
         """Queue a transcription job for an episode.

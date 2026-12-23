@@ -22,6 +22,7 @@ from cast2md.transcription.preprocessing import (
 # Type hints only - these imports don't execute at runtime for node installs
 if TYPE_CHECKING:
     from cast2md.db.models import Episode, Feed
+    from cast2md.db.sql import Connection
 
 logger = logging.getLogger(__name__)
 
@@ -814,6 +815,7 @@ def transcribe_episode(
     feed: Feed,
     include_timestamps: bool = True,
     progress_callback: Callable[[int], None] | None = None,
+    before_store: Callable[[Connection], None] | None = None,
 ) -> Path:
     """Transcribe an episode and save the result.
 
@@ -822,17 +824,21 @@ def transcribe_episode(
         feed: Feed the episode belongs to.
         include_timestamps: Whether to include timestamps in output (default True).
         progress_callback: Optional callback that receives progress percentage (0-100).
+        before_store: Called in the transaction that stores the transcript.
+            JobLostError discards the transcript and leaves the episode alone.
 
     Returns:
         Path to the transcript file.
 
     Raises:
         ValueError: If episode has no audio path.
+        JobLostError: From before_store.
         Exception: If transcription fails.
     """
     # Lazy imports for DB dependencies - keeps node installs lightweight
     from cast2md.db.connection import get_db
     from cast2md.db.models import EpisodeStatus
+    from cast2md.db.repositories.job import JobLostError
     from cast2md.db.repository import EpisodeRepository
     from cast2md.storage.episode_files import store_transcript
 
@@ -858,6 +864,8 @@ def transcribe_episode(
                 title=episode.title,
                 include_timestamps=include_timestamps,
             )
+            if before_store:
+                before_store(conn)
             transcript_path = store_transcript(
                 conn, feed, episode, markdown, model=get_current_model_name()
             )
@@ -879,6 +887,9 @@ def transcribe_episode(
                     )
 
             return transcript_path
+
+        except JobLostError:
+            raise
 
         except Exception as e:
             repo.update_status(

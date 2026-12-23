@@ -215,7 +215,8 @@ When the server restarts while nodes are processing jobs:
 | Node disappears mid-job | Heartbeat timeout (60s) | Job reclaimed after timeout |
 | Node graceful shutdown | SIGTERM/SIGINT handler | Job released immediately via API |
 | Network fails on upload | Node retry with backoff | Store locally, retry on restart |
-| Server restarts | Node continues, resubmits | Accept result if job exists |
+| Server restarts | Node continues, resubmits | Accept result if the job is still running on this node |
+| Result arrives late or twice | Job no longer running on this node | Rejected (403 or 409), nothing changes |
 | Audio corrupted | Transcription error | Mark failed, can retry |
 | Node crashes | No heartbeat | Marked offline, job reclaimed |
 
@@ -243,7 +244,7 @@ When the server restarts while nodes are processing jobs:
 | Polling interval | 5 seconds |
 | Heartbeat interval | 30 seconds |
 | Coordinator check interval | 30 seconds |
-| Default job timeout | 30 minutes |
+| Default job timeout | 30 minutes without progress, at least the length of the episode; waiting in the prefetch queue does not count |
 | Audio transfer | Streamed, not buffered in memory |
 | Prefetch queue | 3 slots |
 

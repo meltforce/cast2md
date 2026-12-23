@@ -153,6 +153,13 @@ MIGRATIONS: list[dict] = [
             "ALTER TABLE transcript_segments ADD COLUMN IF NOT EXISTS speaker TEXT",
         ],
     },
+    {
+        "version": 20,
+        "description": "Add last_seen_at to job_queue: the last sign of life of a node's job",
+        "sql": [
+            "ALTER TABLE job_queue ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMP",
+        ],
+    },
 ]
 
 

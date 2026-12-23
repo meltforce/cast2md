@@ -451,30 +451,6 @@ class TestMarkRunningLocalNode:
         assert job.assigned_node_id == "custom-node"
         assert job.claimed_at is not None
 
-    def test_local_job_reclaimed_when_stuck(self, db_conn, job_repo, sample_episode):
-        """Test that local jobs (with assigned_node_id='local') are reclaimed when stuck."""
-        job = job_repo.create(
-            episode_id=sample_episode.id,
-            job_type=JobType.TRANSCRIBE,
-            max_attempts=3,
-        )
-        job_repo.mark_running(job.id)  # Sets assigned_node_id='local'
-
-        # Simulate stuck for 3 hours
-        old_time = (datetime.now() - timedelta(hours=3)).isoformat()
-        cursor = db_conn.cursor()
-        cursor.execute(
-            "UPDATE job_queue SET started_at = %s WHERE id = %s",
-            (old_time, job.id),
-        )
-        db_conn.commit()
-
-        requeued, failed = job_repo.reclaim_stale_jobs(timeout_minutes=120)
-        assert requeued == 1
-
-        job = job_repo.get_by_id(job.id)
-        assert job.status == JobStatus.QUEUED
-
 
 class TestReclaimUsesStartedAt:
     """Tests for reclaim_stale_jobs using started_at instead of claimed_at."""

@@ -7,6 +7,13 @@ import psycopg2.errors
 from cast2md.db.models import EpisodeStatus, Job, JobStatus, JobType
 from cast2md.db.sql import Connection, execute
 
+# Owner of the jobs that the server's own workers have claimed
+LOCAL_NODE_ID = "local"
+
+
+class JobLostError(Exception):
+    """The job was finished, reset or given to someone else in the meantime."""
+
 
 class JobRepository:
     """Repository for Job queue operations."""
@@ -101,7 +108,7 @@ class JobRepository:
         return Job.from_row(row) if row else None
 
     def claim_next_job(
-        self, job_type: JobType, node_id: str = "local", local_only: bool = False
+        self, job_type: JobType, node_id: str = LOCAL_NODE_ID, local_only: bool = False
     ) -> Job | None:
         """Atomically claim the next queued job using UPDATE...RETURNING.
 
@@ -151,7 +158,8 @@ class JobRepository:
                 attempts = attempts + 1,
                 progress_percent = 0,
                 assigned_node_id = %s,
-                claimed_at = %s
+                claimed_at = %s,
+                last_seen_at = NULL
             WHERE id = ({subquery})
             RETURNING *
             """,
@@ -182,9 +190,9 @@ class JobRepository:
             """
             UPDATE job_queue
             SET assigned_node_id = %s, claimed_at = %s
-            WHERE id = %s
+            WHERE id = %s AND status = %s AND assigned_node_id IS NULL
             """,
-            (node_id, now, job_id),
+            (node_id, now, job_id, JobStatus.RUNNING.value),
         )
         self.conn.commit()
 
@@ -201,26 +209,91 @@ class JobRepository:
         )
         return [Job.from_row(row) for row in cursor.fetchall()]
 
-    def release_job(self, job_id: int) -> None:
+    def lock_running(
+        self, job_id: int, node_id: str, claimed_at: datetime | None = None
+    ) -> Job | None:
+        """Lock the job until the next commit, if the node is working on it.
+
+        Every change that a worker makes to its job goes through here: by the
+        time it arrives, the job may be finished or somebody else's.
+
+        Args:
+            claimed_at: Also require that it is still the same claim.
+
+        Returns:
+            None, with nothing locked, if the job is not running on this node.
+        """
+        cursor = execute(
+            self.conn,
+            """
+            SELECT * FROM job_queue
+            WHERE id = %s AND status = %s AND assigned_node_id = %s
+              AND (%s::timestamp IS NULL OR claimed_at = %s::timestamp)
+            FOR UPDATE
+            """,
+            (job_id, JobStatus.RUNNING.value, node_id, claimed_at, claimed_at),
+        )
+        row = cursor.fetchone()
+        return Job.from_row(row) if row else None
+
+    def complete_with_result(self, job_id: int, node_id: str) -> None:
+        """Mark the node's job as completed, without a commit.
+
+        The caller stores the result next, and that commit covers both: a late
+        or repeated result changes nothing, and a result that cannot be stored
+        leaves the job running.
+
+        Raises:
+            JobLostError: The job is not running on this node.
+        """
+        if not self.lock_running(job_id, node_id):
+            raise JobLostError(f"Job {job_id} is no longer running on '{node_id}'")
+        self._set_completed(job_id)
+
+    def touch_waiting_jobs(self, node_id: str, job_ids: list[int]) -> None:
+        """Note that the node still holds these jobs in its queue.
+
+        The timeout of reclaim_stale_jobs starts when the node gets to them.
+        """
+        execute(
+            self.conn,
+            """
+            UPDATE job_queue SET last_seen_at = %s
+            WHERE id = ANY(%s) AND status = %s AND assigned_node_id = %s
+            """,
+            (datetime.now().isoformat(), job_ids, JobStatus.RUNNING.value, node_id),
+        )
+        self.conn.commit()
+
+    def release_job(self, job_id: int, node_id: str, claimed_at: datetime | None = None) -> bool:
         """Release a job back to the queue for another worker to pick up.
 
         Resets the job to queued status and clears assignment fields.
         Does not increment attempts since the job wasn't actually processed.
 
         If the job has exceeded max_attempts, it will be marked as failed instead.
+
+        Args:
+            node_id: The node that gives up the job.
+            claimed_at: Release only this claim.
+
+        Returns:
+            False if the job is not running on this node.
         """
         import logging
 
         logger = logging.getLogger(__name__)
 
         # Check if job has exceeded max_attempts
-        job = self.get_by_id(job_id)
-        if job and job.attempts >= job.max_attempts:
+        job = self.lock_running(job_id, node_id, claimed_at)
+        if not job:
+            return False
+        if job.attempts >= job.max_attempts:
             logger.warning(
                 f"Job {job_id} has {job.attempts}/{job.max_attempts} attempts, failing instead of releasing"
             )
             self.mark_failed(job_id, "Max attempts exceeded", retry=False)
-            return
+            return True
 
         execute(
             self.conn,
@@ -233,49 +306,56 @@ class JobRepository:
             (JobStatus.QUEUED.value, job_id),
         )
         self.conn.commit()
+        return True
 
     def reclaim_stale_jobs(self, timeout_minutes: int = 30) -> tuple[int, int]:
-        """Reclaim jobs that have been running too long on a node.
+        """Reclaim jobs of remote nodes that show no progress.
 
-        Jobs that have been running longer than timeout_minutes on a node
-        are either reset to queued state (if retries remain) or marked as
-        permanently failed (if max attempts exceeded).
+        Jobs without a sign of life for timeout_minutes are either reset to
+        queued state (if retries remain) or marked as permanently failed (if
+        max attempts exceeded). A sign of life is the claim, a progress report,
+        or a heartbeat that names the job as waiting on the node. A heartbeat
+        that names it as the current job is none: it comes from a thread of its
+        own and goes on when the transcription hangs. Only one of the backends
+        reports progress, so the limit is at least the length of the episode.
+
+        The server's own jobs ('local') are left alone. They end with the
+        process, and reset_running_jobs handles them on the next start.
 
         Returns:
             Tuple of (jobs_requeued, jobs_failed).
         """
-        threshold = (datetime.now() - timedelta(minutes=timeout_minutes)).isoformat()
         now = datetime.now().isoformat()
+        stale = """
+            status = %s AND assigned_node_id <> %s
+            AND GREATEST(started_at, last_seen_at) + INTERVAL '1 second' * GREATEST(
+                %s, (SELECT duration_seconds FROM episode WHERE id = episode_id)
+            ) < %s
+        """
+        stale_params = (JobStatus.RUNNING.value, LOCAL_NODE_ID, timeout_minutes * 60, now)
 
         # First, fail jobs that have exceeded max attempts
-        # Use started_at (not claimed_at) so reclaim cycles don't reset the timeout
         cursor = execute(
             self.conn,
-            """
+            f"""
             UPDATE job_queue
             SET status = %s, error_message = 'Max attempts exceeded (job timed out repeatedly)',
                 completed_at = %s, assigned_node_id = NULL, claimed_at = NULL
-            WHERE status = %s
-              AND assigned_node_id IS NOT NULL
-              AND started_at < %s
-              AND attempts >= max_attempts
+            WHERE {stale} AND attempts >= max_attempts
             """,
-            (JobStatus.FAILED.value, now, JobStatus.RUNNING.value, threshold),
+            (JobStatus.FAILED.value, now, *stale_params),
         )
         jobs_failed = cursor.rowcount
 
         # Then, requeue jobs that still have retries remaining
         cursor = execute(
             self.conn,
-            """
+            f"""
             UPDATE job_queue
             SET status = %s, assigned_node_id = NULL, claimed_at = NULL, started_at = NULL
-            WHERE status = %s
-              AND assigned_node_id IS NOT NULL
-              AND started_at < %s
-              AND attempts < max_attempts
+            WHERE {stale} AND attempts < max_attempts
             """,
-            (JobStatus.QUEUED.value, JobStatus.RUNNING.value, threshold),
+            (JobStatus.QUEUED.value, *stale_params),
         )
         jobs_requeued = cursor.rowcount
 
@@ -410,7 +490,7 @@ class JobRepository:
             queued += inserted
             last_id = block_end
 
-    def mark_running(self, job_id: int, node_id: str = "local") -> None:
+    def mark_running(self, job_id: int, node_id: str = LOCAL_NODE_ID) -> None:
         """Mark a job as running.
 
         Args:
@@ -423,15 +503,30 @@ class JobRepository:
             """
             UPDATE job_queue
             SET status = %s, started_at = %s, attempts = attempts + 1,
-                progress_percent = 0, assigned_node_id = %s, claimed_at = %s
+                progress_percent = 0, assigned_node_id = %s, claimed_at = %s,
+                last_seen_at = NULL
             WHERE id = %s
             """,
             (JobStatus.RUNNING.value, now, node_id, now, job_id),
         )
         self.conn.commit()
 
-    def mark_completed(self, job_id: int) -> None:
-        """Mark a job as completed."""
+    def mark_completed(self, job_id: int, node_id: str | None = None) -> bool:
+        """Mark a job as completed.
+
+        Args:
+            node_id: Only if it is still running on this node.
+
+        Returns:
+            False if it is not.
+        """
+        if node_id and not self.lock_running(job_id, node_id):
+            return False
+        self._set_completed(job_id)
+        self.conn.commit()
+        return True
+
+    def _set_completed(self, job_id: int) -> None:
         now = datetime.now().isoformat()
         execute(
             self.conn,
@@ -442,27 +537,37 @@ class JobRepository:
             """,
             (JobStatus.COMPLETED.value, now, job_id),
         )
-        self.conn.commit()
 
-    def update_progress(self, job_id: int, progress_percent: int) -> None:
+    def update_progress(self, job_id: int, progress_percent: int, node_id: str) -> bool:
         """Update job progress percentage.
 
         Args:
             job_id: Job ID to update.
             progress_percent: Progress percentage (0-100).
+            node_id: The node that reports it.
+
+        Returns:
+            False if the job is not running on this node.
         """
         # Clamp to valid range
         progress_percent = max(0, min(100, progress_percent))
-        execute(
+        cursor = execute(
             self.conn,
             """
             UPDATE job_queue
-            SET progress_percent = %s
-            WHERE id = %s
+            SET progress_percent = %s, last_seen_at = %s
+            WHERE id = %s AND status = %s AND assigned_node_id = %s
             """,
-            (progress_percent, job_id),
+            (
+                progress_percent,
+                datetime.now().isoformat(),
+                job_id,
+                JobStatus.RUNNING.value,
+                node_id,
+            ),
         )
         self.conn.commit()
+        return cursor.rowcount > 0
 
     def reset_running_jobs(self) -> tuple[int, int]:
         """Reset all running jobs back to queued status or fail if max attempts exceeded.
@@ -578,18 +683,26 @@ class JobRepository:
         self.conn.commit()
         return len(jobs_to_requeue), len(jobs_to_fail)
 
-    def mark_failed(self, job_id: int, error_message: str, retry: bool = True) -> None:
+    def mark_failed(
+        self, job_id: int, error_message: str, retry: bool = True, node_id: str | None = None
+    ) -> bool:
         """Mark a job as failed, optionally scheduling a retry.
 
         Either way the job loses its owner, so that any worker can take the
         next attempt.
+
+        Args:
+            node_id: Only if it is still running on this node.
+
+        Returns:
+            False if it is not, or does not exist.
         """
         now = datetime.now()
 
         # Get current job to check attempts
-        job = self.get_by_id(job_id)
+        job = self.lock_running(job_id, node_id) if node_id else self.get_by_id(job_id)
         if not job:
-            return
+            return False
 
         if retry and job.attempts < job.max_attempts:
             # Schedule retry with exponential backoff (5min, 25min, 125min)
@@ -620,6 +733,7 @@ class JobRepository:
                 (JobStatus.FAILED.value, error_message, now.isoformat(), job_id),
             )
         self.conn.commit()
+        return True
 
     def count_by_status(self, job_type: JobType | None = None) -> dict[str, int]:
         """Count jobs by status."""
