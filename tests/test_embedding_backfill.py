@@ -85,17 +85,39 @@ def test_two_runs_at_once_queue_each_episode_once(job_repo, episodes):
     assert embed_jobs(job_repo) == [(i, JobStatus.QUEUED) for i in episodes]
 
 
-def test_a_worker_that_meets_the_backfill_carries_on(db_conn, monkeypatch, job_repo, episodes):
-    """The backfill queues the job between the worker's check and its insert."""
-    from cast2md.worker.manager import WorkerManager
+def test_vectors_of_an_earlier_transcript_are_renewed_once(
+    db_conn, job_repo, episodes, sample_feed
+):
+    """Left behind when a node transcribed the episode again, before migration 20."""
+    cursor = db_conn.cursor()
 
-    job_repo.create(episodes[0], JobType.EMBED)
-    monkeypatch.setattr(embeddings, "is_embeddings_available", lambda: True)
-    monkeypatch.setattr(JobRepository, "has_pending_job", lambda *args: False)
+    def embed(episode_id, start, created_at):
+        cursor.execute(
+            """
+            INSERT INTO segment_embeddings (episode_id, feed_id, segment_start, segment_end,
+                text_hash, model_name, created_at)
+            VALUES (%s, %s, %s, %s, 'h', 'm', %s)
+            """,
+            (episode_id, sample_feed.id, start, start + 1, created_at),
+        )
 
-    WorkerManager.__new__(WorkerManager)._queue_embedding(db_conn, episodes[0])
+    outdated, matching, renewed, unindexed, *_ = episodes
+    for episode_id in (outdated, matching, renewed):
+        cursor.execute(
+            """
+            INSERT INTO transcript_segments (episode_id, segment_start, segment_end, text)
+            VALUES (%s, 0.1, 1.1, 'new')
+            """,
+            (episode_id,),
+        )
+    embed(outdated, 100, "2026-01-01")
+    embed(matching, 0.1, "2026-01-01")
+    embed(renewed, 100, "2100-01-01")
+    embed(unindexed, 100, "2026-01-01")
+    db_conn.commit()
 
-    assert embed_jobs(job_repo) == [(episodes[0], JobStatus.QUEUED)]
+    assert job_repo.queue_missing_embeddings(2) == 4
+    assert [i for i, _ in embed_jobs(job_repo)] == [outdated, *episodes[4:]]
 
 
 def test_the_endpoint_reports_queued_and_skipped(monkeypatch, job_repo, episodes):

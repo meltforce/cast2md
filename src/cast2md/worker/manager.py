@@ -5,8 +5,6 @@ import threading
 import time
 from typing import Optional
 
-from psycopg2.errors import UniqueViolation
-
 from cast2md.config.settings import get_settings
 from cast2md.db.connection import get_db, get_db_write
 from cast2md.db.models import EpisodeStatus, Job, JobStatus, JobType
@@ -456,10 +454,6 @@ class WorkerManager:
             )
             logger.info(f"Transcription job {job_id} completed")
 
-            with get_db_write() as conn:
-                # Queue embedding job for semantic search
-                self._queue_embedding(conn, episode_id)
-
             # Send success notification
             notify_transcription_complete(episode.title, feed.title)
 
@@ -534,9 +528,6 @@ class WorkerManager:
                         logger.warning(
                             f"Failed to index downloaded transcript for episode {episode.id}: {index_error}"
                         )
-
-                    # Queue embedding job for semantic search
-                    self._queue_embedding(conn, episode.id)
 
                 logger.info(
                     f"Transcript download job {job_id} completed ({result.source}) for episode: {episode.title}"
@@ -743,9 +734,6 @@ class WorkerManager:
                         f"Failed to index downloaded transcript for episode {episode.id}: {index_error}"
                     )
 
-                # Queue embedding job for semantic search
-                self._queue_embedding(conn, episode.id)
-
                 logger.info(f"Downloaded transcript ({result.source}) for episode: {episode.title}")
 
                 # Send success notification
@@ -765,43 +753,6 @@ class WorkerManager:
             priority=1,  # High priority for newly downloaded
         )
         logger.info(f"Queued Whisper transcription for episode {episode_id}")
-
-    def _queue_embedding(self, conn, episode_id: int):
-        """Queue an embedding job for semantic search.
-
-        Called after a transcript is created (transcription or download).
-        Low priority since embeddings are not required for basic functionality.
-        """
-        from cast2md.db.connection import is_pgvector_available
-        from cast2md.search.embeddings import is_embeddings_available
-
-        # Check if embedding infrastructure is available
-        embeddings_available = is_embeddings_available()
-        pgvector_available = is_pgvector_available()
-        if not embeddings_available or not pgvector_available:
-            logger.debug(
-                f"Skipping embedding for episode {episode_id}: "
-                f"embeddings_available={embeddings_available}, pgvector_available={pgvector_available}"
-            )
-            return
-
-        job_repo = JobRepository(conn)
-
-        # Check if already queued
-        if job_repo.has_pending_job(episode_id, JobType.EMBED):
-            return
-
-        try:
-            job_repo.create(
-                episode_id=episode_id,
-                job_type=JobType.EMBED,
-                priority=5,  # Medium priority for new transcripts
-            )
-        except UniqueViolation:
-            # The backfill after the start was faster; the transcript is stored
-            conn.rollback()
-            return
-        logger.debug(f"Queued embedding job for episode {episode_id}")
 
     @property
     def is_running(self) -> bool:
