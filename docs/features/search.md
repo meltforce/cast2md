@@ -91,7 +91,7 @@ Transcripts can have word-level timestamps where each word is a separate segment
 
 Embeddings are generated in the background:
 
-1. When a new transcript is saved, an `EMBED` job is queued
+1. When a new transcript is saved, by the server or a node, the embeddings of the previous one are removed and an `EMBED` job is queued
 2. The embedding worker processes these jobs
 3. Transcript segments are merged into phrases, then embedded
 4. Embeddings are stored in PostgreSQL with pgvector

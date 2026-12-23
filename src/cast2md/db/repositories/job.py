@@ -429,8 +429,49 @@ class JobRepository:
         )
         return cursor.fetchone() is not None
 
+    def renew_embedding(self, episode_id: int) -> None:
+        """Queue the embedding of a new transcript, without a commit.
+
+        A job that is already running works on the previous transcript. It loses
+        its worker, whose result is then rejected.
+        """
+        now = datetime.now().isoformat()
+        cursor = execute(
+            self.conn,
+            """
+            UPDATE job_queue
+            SET status = %s, assigned_node_id = NULL, claimed_at = NULL, started_at = NULL,
+                progress_percent = NULL, next_retry_at = NULL, attempts = 0
+            WHERE episode_id = %s AND job_type = %s AND status IN (%s, %s)
+            """,
+            (
+                JobStatus.QUEUED.value,
+                episode_id,
+                JobType.EMBED.value,
+                JobStatus.QUEUED.value,
+                JobStatus.RUNNING.value,
+            ),
+        )
+        if cursor.rowcount == 0:
+            execute(
+                self.conn,
+                """
+                INSERT INTO job_queue (
+                    episode_id, job_type, priority, status, attempts, scheduled_at, created_at
+                )
+                VALUES (%s, %s, 5, %s, 0, %s, %s)
+                ON CONFLICT DO NOTHING
+                """,
+                (episode_id, JobType.EMBED.value, JobStatus.QUEUED.value, now, now),
+            )
+
     def queue_missing_embeddings(self, block_size: int = 500) -> int:
-        """Queue an embedding job for every transcript without embeddings.
+        """Queue an embedding job for every transcript without its embeddings.
+
+        Until 2026-12 a transcript from a node left the embeddings of the
+        previous one in place. They show in timestamps that the text index does
+        not have. Only embeddings from before migration 20 are compared, so an
+        episode is renewed once, even if the two never match.
 
         Works through the episodes in blocks and commits each, so that the
         workers can start on the first ones and no lock is held for long. A job
@@ -450,8 +491,25 @@ class JobRepository:
                 WITH missing AS (
                     SELECT e.id FROM episode e
                     WHERE e.id > %s AND e.status = %s AND e.transcript_path IS NOT NULL
-                      AND NOT EXISTS (
-                          SELECT 1 FROM segment_embeddings s WHERE s.episode_id = e.id
+                      AND (
+                          NOT EXISTS (
+                              SELECT 1 FROM segment_embeddings s WHERE s.episode_id = e.id
+                          )
+                          OR EXISTS (
+                              SELECT 1 FROM segment_embeddings s
+                              WHERE s.episode_id = e.id
+                                AND s.created_at < (
+                                    SELECT applied_at FROM schema_version WHERE version = 20
+                                )
+                                AND NOT EXISTS (
+                                    SELECT 1 FROM transcript_segments t
+                                    WHERE t.episode_id = e.id
+                                      AND t.segment_start = s.segment_start
+                                      AND t.segment_end = s.segment_end
+                                )
+                          ) AND EXISTS (
+                              SELECT 1 FROM transcript_segments t WHERE t.episode_id = e.id
+                          )
                       )
                       AND NOT EXISTS (
                           SELECT 1 FROM job_queue j

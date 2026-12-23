@@ -16,7 +16,9 @@ from pathlib import Path
 from cast2md.config.settings import get_settings
 from cast2md.db.models import Episode, Feed
 from cast2md.db.repositories.episode import EpisodeRepository
+from cast2md.db.repositories.job import JobRepository
 from cast2md.db.sql import Connection, execute
+from cast2md.search.embeddings import is_embeddings_available
 from cast2md.storage.filesystem import (
     ID_SEPARATOR,
     get_audio_path,
@@ -71,16 +73,26 @@ def store_transcript(
     *,
     source: str | None = None,
     model: str | None = None,
+    embed: bool = True,
 ) -> Path:
     """Write the transcript of an episode, record it and delete the one it replaces.
+
+    The embeddings of the previous transcript are dropped in the same
+    transaction, and a job for the new ones is queued.
 
     Args:
         source: Where a downloaded transcript came from.
         model: The model that transcribed it; give one of the two.
+        embed: Queue the embedding job.
     """
     path = get_transcript_path(feed, episode)
     replaced = _lock_path(conn, episode.id, "transcript_path")
     path.write_text(text, encoding="utf-8")
+    # The table is missing where the database has no pgvector
+    if execute(conn, "SELECT to_regclass('segment_embeddings')").fetchone()[0]:
+        execute(conn, "DELETE FROM segment_embeddings WHERE episode_id = %s", (episode.id,))
+        if embed and is_embeddings_available():
+            JobRepository(conn).renew_embedding(episode.id)
     repo = EpisodeRepository(conn)
     if source is not None:
         repo.update_transcript_from_download(episode.id, str(path), source)

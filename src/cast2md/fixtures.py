@@ -148,7 +148,7 @@ def seed_fixtures(conn: Any) -> int:
             )
             if item.transcript:
                 path = store_transcript(
-                    conn, feed, episode, item.transcript, source="podcast2.0:vtt"
+                    conn, feed, episode, item.transcript, source="podcast2.0:vtt", embed=False
                 )
                 search.index_episode(episode.id, str(path))
             episodes.update_status(episode.id, item.status, item.error)
