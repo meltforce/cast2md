@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from cast2md.config.settings import get_settings
+from cast2md.transcription.language import PARAKEET_LANGUAGES, detect_language
 from cast2md.transcription.preprocessing import (
     cleanup_preprocessed,
     extract_audio_chunk,
@@ -681,10 +682,14 @@ class TranscriptionService:
                     # Clean up chunk file immediately to save disk space
                     chunk_path.unlink()
 
+        # NeMo transcribes in the spoken language and does not report which it is.
+        language, probability = detect_language(
+            " ".join(seg.text for seg in all_segments), PARAKEET_LANGUAGES
+        )
         return TranscriptResult(
             segments=all_segments,
-            language="en",  # Parakeet supports 25 EU languages but defaults to English
-            language_probability=1.0,
+            language=language,
+            language_probability=probability,
         )
 
     def _transcribe_parakeet_file(self, asr_model, audio_path: Path) -> list[TranscriptSegment]:
