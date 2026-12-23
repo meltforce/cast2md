@@ -12,6 +12,7 @@ from pydantic import BaseModel
 
 from cast2md.db.connection import get_db
 from cast2md.db.models import JobStatus, JobType, NodeStatus
+from cast2md.db.repositories.job import JobLostError
 from cast2md.db.repository import (
     EpisodeRepository,
     JobRepository,
@@ -22,6 +23,9 @@ from cast2md.distributed import get_coordinator
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/nodes", tags=["nodes"])
+
+# node id -> claims (job id, claimed_at) that its last heartbeat did not name
+_unnamed_claims: dict[str, set[tuple[int, datetime | None]]] = {}
 
 
 def verify_node_api_key(x_transcriber_key: str = Header(None)) -> str:
@@ -277,13 +281,27 @@ def node_heartbeat(
 
         # Release orphaned jobs: jobs assigned to this node but not in claimed_job_ids
         # This handles cases where node lost its prefetch queue (e.g., node restart)
+        #
+        # One heartbeat is not enough: its list may be older than the claim. The
+        # node sends the next one 30 seconds later, after the answer to a claim
+        # has arrived or timed out. Embedding jobs are never in the list, so
+        # they are left to the timeout.
         if request.claimed_job_ids is not None:
-            assigned_jobs = job_repo.get_jobs_by_node(node_id)
-            claimed_set = set(request.claimed_job_ids)
-            for job in assigned_jobs:
-                if job.id not in claimed_set and job.status == JobStatus.RUNNING:
-                    job_repo.release_job(job.id)
-                    logger.info(f"Released orphaned job {job.id} from node {node_id}")
+            waiting = [i for i in request.claimed_job_ids if i != request.current_job_id]
+            if waiting:
+                job_repo.touch_waiting_jobs(node_id, waiting)
+
+            unnamed = {
+                (job.id, job.claimed_at)
+                for job in job_repo.get_jobs_by_node(node_id)
+                if job.status == JobStatus.RUNNING
+                and job.job_type != JobType.EMBED
+                and job.id not in request.claimed_job_ids
+            }
+            for job_id, claimed_at in unnamed & _unnamed_claims.get(node_id, set()):
+                if job_repo.release_job(job_id, node_id, claimed_at):
+                    logger.info(f"Released orphaned job {job_id} from node {node_id}")
+            _unnamed_claims[node_id] = unnamed
 
     return HeartbeatResponse(status="ok", message="Heartbeat received")
 
@@ -489,6 +507,10 @@ def complete_job(
             raise HTTPException(status_code=404, detail="Episode not found")
 
         feed = FeedRepository(conn).get_by_id(episode.feed_id)
+        try:
+            job_repo.complete_with_result(job_id, node.id)
+        except JobLostError as e:
+            raise HTTPException(status_code=409, detail=str(e))
         transcript_path = store_transcript(
             conn, feed, episode, request.transcript_text, model=request.whisper_model
         )
@@ -501,9 +523,6 @@ def complete_job(
         except Exception as index_error:
             # Don't fail job completion if indexing fails
             logger.warning(f"Failed to index transcript for episode {episode.id}: {index_error}")
-
-        # Mark job complete
-        job_repo.mark_completed(job_id)
 
         # Update node status back to online
         node_repo.update_status(node.id, NodeStatus.ONLINE, current_job_id=None)
@@ -536,8 +555,8 @@ def update_job_progress(
         if job.assigned_node_id != node.id:
             raise HTTPException(status_code=403, detail="Job not assigned to this node")
 
-        # Update progress
-        job_repo.update_progress(job_id, request.progress_percent)
+        if not job_repo.update_progress(job_id, request.progress_percent, node.id):
+            raise HTTPException(status_code=409, detail="Job is not running")
 
     return MessageResponse(message="Progress updated")
 
@@ -572,6 +591,12 @@ def fail_job(
         if job.assigned_node_id != node.id:
             raise HTTPException(status_code=403, detail="Job not assigned to this node")
 
+        # Mark job failed - this will handle retry logic
+        if not job_repo.mark_failed(
+            job_id, request.error_message, retry=request.retry, node_id=node.id
+        ):
+            raise HTTPException(status_code=409, detail="Job is not running")
+
         # Log the failure with details
         episode = episode_repo.get_by_id(job.episode_id)
         episode_title = episode.title if episode else f"episode {job.episode_id}"
@@ -589,9 +614,6 @@ def fail_job(
         # Mark episode as permanently failed if retry=False (e.g., 404/410)
         if not request.retry:
             episode_repo.mark_permanent_failure(job.episode_id)
-
-        # Mark job failed - this will handle retry logic
-        job_repo.mark_failed(job_id, request.error_message, retry=request.retry)
 
         # Update node status back to online
         node_repo.update_status(node.id, NodeStatus.ONLINE, current_job_id=None)
@@ -625,7 +647,8 @@ def release_job(
             raise HTTPException(status_code=403, detail="Job not assigned to this node")
 
         # Reset job to queued
-        job_repo.force_reset(job_id)
+        if not job_repo.release_job(job_id, node.id):
+            raise HTTPException(status_code=409, detail="Job is not running")
 
         # Clear node's current job
         node_repo.update_status(node.id, NodeStatus.ONLINE, current_job_id=None)
@@ -763,16 +786,18 @@ def complete_embed_job(
             count = search_repo.store_embeddings_from_node(
                 episode_id=job.episode_id,
                 embeddings=request.embeddings,
+                before_store=lambda conn: JobRepository(conn).complete_with_result(job_id, node.id),
             )
+            # Without segments there was nothing to store
+            job_repo.mark_completed(job_id, node.id)
             logger.info(
                 f"Stored {count} embeddings for episode {job.episode_id} from node {node.name}"
             )
+        except JobLostError as e:
+            raise HTTPException(status_code=409, detail=str(e))
         except Exception as e:
             logger.error(f"Failed to store embeddings: {e}")
             raise HTTPException(status_code=500, detail=f"Failed to store embeddings: {e}")
-
-        # Mark job complete
-        job_repo.mark_completed(job_id)
 
         # Update node status back to online (don't track embed jobs as current_job)
         node_repo.update_status(node.id, NodeStatus.ONLINE, current_job_id=None)
