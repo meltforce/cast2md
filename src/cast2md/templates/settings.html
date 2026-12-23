@@ -231,7 +231,15 @@ document.querySelector('.setmain').addEventListener('click', async (event) => {
     if (deleteNode && await showConfirm('The machine can register again.', 'Delete this node?', 'Delete', true)) {
         change('DELETE', `/api/nodes/${deleteNode}`, undefined, [loadNodes]);
     }
-    if (testNode) change('POST', `/api/nodes/${testNode}/test`, undefined, []);
+    if (testNode) {
+        try {
+            const {online, message} = await api('POST', `/api/nodes/${testNode}/test`);
+            (online ? showSuccess : showError)(message);
+            loadNodes();
+        } catch (error) {
+            showError(error.message);
+        }
+    }
 });
 
 document.getElementById('testNotification').addEventListener('click', () => {

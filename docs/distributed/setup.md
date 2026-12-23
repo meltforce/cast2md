@@ -228,6 +228,8 @@ When jobs are queued:
 - **Web UI:** Click "Test" next to a node in Settings
 - **API:** `POST /api/nodes/{node_id}/test`
 
+The test reports the node's last heartbeat. The server opens no connection to the node.
+
 ### Remove a Node
 
 - **Web UI:** Click "Delete" next to a node in Settings

@@ -881,27 +881,51 @@ def admin_add_node(request: AddNodeRequest):
     )
 
 
-@router.post("/{node_id}/test", response_model=MessageResponse)
+class NodeTestResponse(BaseModel):
+    """Whether a node reports to the server."""
+
+    online: bool
+    message: str
+
+
+@router.post("/{node_id}/test", response_model=NodeTestResponse)
 def test_node(node_id: str):
-    """Test connectivity to a node (admin endpoint)."""
-    import httpx
+    """Report whether the node has sent a heartbeat recently (admin endpoint).
 
+    The server does not call the node: a node registers with a localhost URL
+    and is only ever the client of the server.
+    """
     with get_db() as conn:
-        repo = TranscriberNodeRepository(conn)
-        node = repo.get_by_id(node_id)
+        node = TranscriberNodeRepository(conn).get_by_id(node_id)
 
-        if not node:
-            raise HTTPException(status_code=404, detail="Node not found")
+    if not node:
+        raise HTTPException(status_code=404, detail="Node not found")
 
-    try:
-        # Try to reach the node's status endpoint
-        response = httpx.get(f"{node.url}/status", timeout=5.0)
-        if response.status_code == 200:
-            return MessageResponse(message=f"Node '{node.name}' is reachable")
-        else:
-            return MessageResponse(message=f"Node returned status {response.status_code}")
-    except httpx.RequestError as e:
-        return MessageResponse(message=f"Failed to reach node: {e}")
+    # The database lags behind the heartbeats the coordinator keeps in memory.
+    coordinator = get_coordinator()
+    heartbeats = [t for t in (coordinator.last_heartbeat(node_id), node.last_heartbeat) if t]
+    if not heartbeats:
+        return NodeTestResponse(
+            online=False, message=f"Node '{node.name}' has not sent a heartbeat yet"
+        )
+
+    age = max(0, int((datetime.now() - max(heartbeats)).total_seconds()))
+    online = age <= coordinator.heartbeat_timeout_seconds
+    return NodeTestResponse(
+        online=online,
+        message=f"Node '{node.name}' is {'online' if online else 'offline'}, "
+        f"last heartbeat {_format_age(age)} ago",
+    )
+
+
+def _format_age(seconds: int) -> str:
+    if seconds < 120:
+        return f"{seconds} s"
+    if seconds < 2 * 3600:
+        return f"{seconds // 60} min"
+    if seconds < 48 * 3600:
+        return f"{seconds // 3600} h"
+    return f"{seconds // 86400} d"
 
 
 # === Cleanup Endpoints ===

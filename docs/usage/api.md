@@ -106,7 +106,7 @@ curl "http://localhost:8000/api/search/semantic?q=protein+and+muscle&mode=hybrid
 | `GET` | `/api/nodes` | List all nodes |
 | `POST` | `/api/nodes` | Manually add a node |
 | `DELETE` | `/api/nodes/{id}` | Remove a node |
-| `POST` | `/api/nodes/{id}/test` | Test node connectivity |
+| `POST` | `/api/nodes/{id}/test` | Report whether the node has sent a heartbeat recently |
 
 ### Node Worker Endpoints
 
