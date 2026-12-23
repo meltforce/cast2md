@@ -6,10 +6,13 @@ owner is never worked on again.
 """
 
 import importlib
+import tempfile
 import threading
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -17,6 +20,8 @@ from cast2md.config.settings import get_settings
 from cast2md.db.connection import get_db
 from cast2md.db.models import EpisodeStatus, JobStatus, JobType
 from cast2md.db.repository import JobRepository, TranscriberNodeRepository
+from cast2md.node.config import NodeConfig
+from cast2md.node.worker import PrefetchedJob, TranscriberNodeWorker, _claim_header
 
 
 @pytest.fixture
@@ -467,3 +472,59 @@ def test_heartbeats_leave_embedding_jobs_alone(client, nodes, job_repo, sample_e
         heartbeat(client, "node-a")
 
     assert job_repo.get_by_id(job.id).assigned_node_id == "node-a"
+
+
+@pytest.mark.parametrize(
+    "path, body",
+    [
+        ("complete", {"transcript_text": "**[00:00]** Late.\n"}),
+        ("progress", {"progress_percent": 50}),
+        ("fail", {"error_message": "boom"}),
+        ("release", None),
+    ],
+)
+def test_a_request_from_an_earlier_claim_of_the_same_node_is_rejected(
+    client, nodes, job_repo, sample_episode, path, body
+):
+    job = job_repo.create(sample_episode.id, JobType.TRANSCRIBE)
+    first = claim(client, "node-a")
+    assert job_repo.force_reset(job.id)
+    second = claim(client, "node-a")
+    assert first["job_id"] == second["job_id"]
+
+    def send(claimed):
+        headers = {"X-Transcriber-Key": "key-node-a", **_claim_header(claimed)}
+        return client.post(f"/api/nodes/jobs/{job.id}/{path}", headers=headers, json=body)
+
+    before = job_repo.get_by_id(job.id)
+    assert send(first).status_code == 409
+    assert job_repo.get_by_id(job.id) == before
+    assert send(second).status_code == 200
+
+
+def test_the_node_names_the_claim_in_every_request_about_a_job(tmp_path):
+    """The worker of a node, with its HTTP client replaced by a recorder."""
+    worker = TranscriberNodeWorker(NodeConfig("http://server", "node-a", "key-node-a", "Node"))
+    job = {"job_id": 7, "claim": "2026-12-23T10:00:00.123456"}
+    sent = []
+
+    def post(url, **kwargs):
+        sent.append((url.rsplit("/", 1)[1], kwargs.get("headers")))
+        return httpx.Response(200)
+
+    worker._client.close()
+    worker._client = SimpleNamespace(post=post)
+    worker._report_progress(job, 10)
+    worker._complete_job(job, "text")
+    worker._fail_job(job, "boom")
+    worker._complete_embed_job(job, [])
+    worker._current_job_id, worker._current_job = 7, job
+    worker._release_current_job()
+    worker._prefetch_queue.append(
+        PrefetchedJob(job=job, audio_path=tmp_path, temp_dir=tempfile.TemporaryDirectory())
+    )
+    worker._release_all_prefetched_jobs()
+
+    header = {"X-Job-Claim": job["claim"]}
+    paths = ["progress", "complete", "fail", "complete-embed", "release", "release"]
+    assert sent == [(path, header) for path in paths]

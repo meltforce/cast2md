@@ -160,6 +160,19 @@ MIGRATIONS: list[dict] = [
             "ALTER TABLE job_queue ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMP",
         ],
     },
+    {
+        "version": 21,
+        "description": "Restore transcribed episodes that a node's failed embedding marked as failed",
+        "sql": [
+            """
+            UPDATE episode SET status = 'completed', error_message = NULL
+            WHERE status = 'failed' AND transcript_path IS NOT NULL
+              AND error_message IN (
+                  'Failed to generate embeddings', 'Failed to download transcript'
+              )
+            """,
+        ],
+    },
 ]
 
 

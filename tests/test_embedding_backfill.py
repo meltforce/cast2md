@@ -91,22 +91,22 @@ def test_vectors_of_an_earlier_transcript_are_renewed_once(
     """Left behind when a node transcribed the episode again, before migration 20."""
     cursor = db_conn.cursor()
 
-    def embed(episode_id, start, created_at):
+    def embed(episode_id, start, created_at, text="new ü"):
         cursor.execute(
             """
             INSERT INTO segment_embeddings (episode_id, feed_id, segment_start, segment_end,
                 text_hash, model_name, created_at)
-            VALUES (%s, %s, %s, %s, 'h', 'm', %s)
+            VALUES (%s, %s, %s, %s, %s, 'm', %s)
             """,
-            (episode_id, sample_feed.id, start, start + 1, created_at),
+            (episode_id, sample_feed.id, start, start + 1, embeddings.text_hash(text), created_at),
         )
 
-    outdated, matching, renewed, unindexed, *_ = episodes
-    for episode_id in (outdated, matching, renewed):
+    outdated, matching, renewed, unindexed, reworded, *_ = episodes
+    for episode_id in (outdated, matching, renewed, reworded):
         cursor.execute(
             """
             INSERT INTO transcript_segments (episode_id, segment_start, segment_end, text)
-            VALUES (%s, 0.1, 1.1, 'new')
+            VALUES (%s, 0.1, 1.1, 'new ü')
             """,
             (episode_id,),
         )
@@ -114,6 +114,7 @@ def test_vectors_of_an_earlier_transcript_are_renewed_once(
     embed(matching, 0.1, "2026-01-01")
     embed(renewed, 100, "2100-01-01")
     embed(unindexed, 100, "2026-01-01")
+    embed(reworded, 0.1, "2026-01-01", "old")
     db_conn.commit()
 
     assert job_repo.queue_missing_embeddings(2) == 4
