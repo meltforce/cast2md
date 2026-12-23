@@ -84,3 +84,20 @@ test("the add dialog shows why a feed was refused", async ({ page }) => {
   await page.getByRole("button", { name: "Add podcast from URL" }).click();
   await expect(page.getByText("Not a podcast feed")).toBeVisible();
 });
+
+test("the node test shows an offline node as an error and an online one as a success", async ({ page }) => {
+  const node = { id: "node-t", name: "mac-studio", url: "http://localhost:8001", status: "online", priority: 10 };
+  await page.route("**/api/nodes", (route) => route.fulfill({ json: { nodes: [node], total: 1 } }));
+  let result = { online: false, message: "Node 'mac-studio' is offline, last heartbeat 3 h ago" };
+  await page.route("**/api/nodes/node-t/test", (route) => route.fulfill({ json: result }));
+
+  await page.goto("/admin/settings?tab=nodes");
+  const button = page.getByRole("button", { name: "Test", exact: true });
+  await button.click();
+  await expect(page.getByRole("alert")).toContainText("is offline, last heartbeat 3 h ago");
+
+  result = { online: true, message: "Node 'mac-studio' is online, last heartbeat 12 s ago" };
+  await button.click();
+  await expect(page.getByRole("status").filter({ hasText: "is online" })).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});

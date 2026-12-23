@@ -119,6 +119,11 @@ class RemoteTranscriptionCoordinator:
         with self._heartbeat_lock:
             self._node_heartbeats[node_id] = datetime.now()
 
+    def last_heartbeat(self, node_id: str) -> datetime | None:
+        """The latest heartbeat of the node since the server started."""
+        with self._heartbeat_lock:
+            return self._node_heartbeats.get(node_id)
+
     def _sync_heartbeats_to_db(self) -> None:
         """Batch sync all heartbeat timestamps to DB."""
         with self._heartbeat_lock:
@@ -213,6 +218,11 @@ class RemoteTranscriptionCoordinator:
             self._job_timeout_minutes = job_timeout_minutes
         if check_interval_seconds is not None:
             self._check_interval_seconds = check_interval_seconds
+
+    @property
+    def heartbeat_timeout_seconds(self) -> int:
+        """Seconds without a heartbeat after which a node counts as offline."""
+        return self._heartbeat_timeout_seconds
 
     @property
     def is_running(self) -> bool:
