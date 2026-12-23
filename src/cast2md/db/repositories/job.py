@@ -218,7 +218,8 @@ class JobRepository:
         time it arrives, the job may be finished or somebody else's.
 
         Args:
-            claimed_at: Also require that it is still the same claim.
+            claimed_at: Also require that it is still the same claim. The same
+                worker can get a job twice, for example after a reset.
 
         Returns:
             None, with nothing locked, if the job is not running on this node.
@@ -236,7 +237,9 @@ class JobRepository:
         row = cursor.fetchone()
         return Job.from_row(row) if row else None
 
-    def complete_with_result(self, job_id: int, node_id: str) -> None:
+    def complete_with_result(
+        self, job_id: int, node_id: str, claimed_at: datetime | None = None
+    ) -> None:
         """Mark the node's job as completed, without a commit.
 
         The caller stores the result next, and that commit covers both: a late
@@ -244,9 +247,9 @@ class JobRepository:
         leaves the job running.
 
         Raises:
-            JobLostError: The job is not running on this node.
+            JobLostError: The job is not running on this node, or in a later claim.
         """
-        if not self.lock_running(job_id, node_id):
+        if not self.lock_running(job_id, node_id, claimed_at):
             raise JobLostError(f"Job {job_id} is no longer running on '{node_id}'")
         self._set_completed(job_id)
 
@@ -432,45 +435,48 @@ class JobRepository:
     def renew_embedding(self, episode_id: int) -> None:
         """Queue the embedding of a new transcript, without a commit.
 
-        A job that is already running works on the previous transcript. It loses
-        its worker, whose result is then rejected.
+        A job that is already running works on the previous transcript. It is
+        deleted rather than queued again: its worker may be the one that takes
+        the new job, and nodes from before 2026-12 name only the job id.
         """
         now = datetime.now().isoformat()
         cursor = execute(
             self.conn,
             """
-            UPDATE job_queue
-            SET status = %s, assigned_node_id = NULL, claimed_at = NULL, started_at = NULL,
-                progress_percent = NULL, next_retry_at = NULL, attempts = 0
+            SELECT id, status FROM job_queue
             WHERE episode_id = %s AND job_type = %s AND status IN (%s, %s)
+            FOR UPDATE
             """,
-            (
-                JobStatus.QUEUED.value,
-                episode_id,
-                JobType.EMBED.value,
-                JobStatus.QUEUED.value,
-                JobStatus.RUNNING.value,
-            ),
+            (episode_id, JobType.EMBED.value, JobStatus.QUEUED.value, JobStatus.RUNNING.value),
         )
-        if cursor.rowcount == 0:
+        active = cursor.fetchone()
+        if active and active[1] == JobStatus.QUEUED.value:
             execute(
                 self.conn,
-                """
-                INSERT INTO job_queue (
-                    episode_id, job_type, priority, status, attempts, scheduled_at, created_at
-                )
-                VALUES (%s, %s, 5, %s, 0, %s, %s)
-                ON CONFLICT DO NOTHING
-                """,
-                (episode_id, JobType.EMBED.value, JobStatus.QUEUED.value, now, now),
+                "UPDATE job_queue SET next_retry_at = NULL, attempts = 0 WHERE id = %s",
+                (active[0],),
             )
+            return
+        if active:
+            execute(self.conn, "DELETE FROM job_queue WHERE id = %s", (active[0],))
+        execute(
+            self.conn,
+            """
+            INSERT INTO job_queue (
+                episode_id, job_type, priority, status, attempts, scheduled_at, created_at
+            )
+            VALUES (%s, %s, 5, %s, 0, %s, %s)
+            ON CONFLICT DO NOTHING
+            """,
+            (episode_id, JobType.EMBED.value, JobStatus.QUEUED.value, now, now),
+        )
 
     def queue_missing_embeddings(self, block_size: int = 500) -> int:
         """Queue an embedding job for every transcript without its embeddings.
 
         Until 2026-12 a transcript from a node left the embeddings of the
-        previous one in place. They show in timestamps that the text index does
-        not have. Only embeddings from before migration 20 are compared, so an
+        previous one in place. They show in timestamps or a text that the text
+        index does not have. Only embeddings from before migration 20 are compared, so an
         episode is renewed once, even if the two never match.
 
         Works through the episodes in blocks and commits each, so that the
@@ -506,6 +512,10 @@ class JobRepository:
                                     WHERE t.episode_id = e.id
                                       AND t.segment_start = s.segment_start
                                       AND t.segment_end = s.segment_end
+                                      -- search/embeddings.py:text_hash
+                                      AND s.text_hash = left(
+                                          encode(sha256(convert_to(t.text, 'UTF8')), 'hex'), 16
+                                      )
                                 )
                           ) AND EXISTS (
                               SELECT 1 FROM transcript_segments t WHERE t.episode_id = e.id
@@ -569,16 +579,19 @@ class JobRepository:
         )
         self.conn.commit()
 
-    def mark_completed(self, job_id: int, node_id: str | None = None) -> bool:
+    def mark_completed(
+        self, job_id: int, node_id: str | None = None, claimed_at: datetime | None = None
+    ) -> bool:
         """Mark a job as completed.
 
         Args:
             node_id: Only if it is still running on this node.
+            claimed_at: And only in this claim.
 
         Returns:
             False if it is not.
         """
-        if node_id and not self.lock_running(job_id, node_id):
+        if node_id and not self.lock_running(job_id, node_id, claimed_at):
             return False
         self._set_completed(job_id)
         self.conn.commit()
@@ -596,13 +609,20 @@ class JobRepository:
             (JobStatus.COMPLETED.value, now, job_id),
         )
 
-    def update_progress(self, job_id: int, progress_percent: int, node_id: str) -> bool:
+    def update_progress(
+        self,
+        job_id: int,
+        progress_percent: int,
+        node_id: str,
+        claimed_at: datetime | None = None,
+    ) -> bool:
         """Update job progress percentage.
 
         Args:
             job_id: Job ID to update.
             progress_percent: Progress percentage (0-100).
             node_id: The node that reports it.
+            claimed_at: The claim that it reports on.
 
         Returns:
             False if the job is not running on this node.
@@ -615,6 +635,7 @@ class JobRepository:
             UPDATE job_queue
             SET progress_percent = %s, last_seen_at = %s
             WHERE id = %s AND status = %s AND assigned_node_id = %s
+              AND (%s::timestamp IS NULL OR claimed_at = %s::timestamp)
             """,
             (
                 progress_percent,
@@ -622,6 +643,8 @@ class JobRepository:
                 job_id,
                 JobStatus.RUNNING.value,
                 node_id,
+                claimed_at,
+                claimed_at,
             ),
         )
         self.conn.commit()
@@ -742,7 +765,12 @@ class JobRepository:
         return len(jobs_to_requeue), len(jobs_to_fail)
 
     def mark_failed(
-        self, job_id: int, error_message: str, retry: bool = True, node_id: str | None = None
+        self,
+        job_id: int,
+        error_message: str,
+        retry: bool = True,
+        node_id: str | None = None,
+        claimed_at: datetime | None = None,
     ) -> bool:
         """Mark a job as failed, optionally scheduling a retry.
 
@@ -751,6 +779,7 @@ class JobRepository:
 
         Args:
             node_id: Only if it is still running on this node.
+            claimed_at: And only in this claim.
 
         Returns:
             False if it is not, or does not exist.
@@ -758,7 +787,10 @@ class JobRepository:
         now = datetime.now()
 
         # Get current job to check attempts
-        job = self.lock_running(job_id, node_id) if node_id else self.get_by_id(job_id)
+        if node_id:
+            job = self.lock_running(job_id, node_id, claimed_at)
+        else:
+            job = self.get_by_id(job_id)
         if not job:
             return False
 

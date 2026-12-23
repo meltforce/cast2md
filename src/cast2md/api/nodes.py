@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from cast2md.db.connection import get_db
-from cast2md.db.models import JobStatus, JobType, NodeStatus
+from cast2md.db.models import EpisodeStatus, JobStatus, JobType, NodeStatus
 from cast2md.db.repositories.job import JobLostError
 from cast2md.db.repository import (
     EpisodeRepository,
@@ -33,6 +33,15 @@ def verify_node_api_key(x_transcriber_key: str = Header(None)) -> str:
     if not x_transcriber_key:
         raise HTTPException(status_code=401, detail="Missing X-Transcriber-Key header")
     return x_transcriber_key
+
+
+def job_claim(x_job_claim: datetime | None = Header(None)) -> datetime | None:
+    """The claim that a request about a job belongs to.
+
+    A node can get the same job twice. Without the header, as from nodes before
+    2026-12, only the job id and the node are checked.
+    """
+    return x_job_claim
 
 
 def get_node_from_key(api_key: str):
@@ -111,6 +120,7 @@ class ClaimJobResponse(BaseModel):
     episode_title: str | None
     audio_url: str
     has_job: bool
+    claim: datetime | None = None  # sent back as X-Job-Claim
 
 
 class ClaimEmbedJobResponse(BaseModel):
@@ -121,6 +131,7 @@ class ClaimEmbedJobResponse(BaseModel):
     episode_title: str | None
     transcript_url: str
     has_job: bool
+    claim: datetime | None = None  # sent back as X-Job-Claim
 
 
 class JobCompleteRequest(BaseModel):
@@ -425,6 +436,7 @@ def claim_job(
             episode_title=episode.title if episode else None,
             audio_url=f"/api/nodes/jobs/{job.id}/audio",
             has_job=True,
+            claim=job.claimed_at,
         )
 
 
@@ -472,6 +484,7 @@ def complete_job(
     job_id: int,
     request: JobCompleteRequest,
     api_key: str = Depends(verify_node_api_key),
+    claimed_at: datetime | None = Depends(job_claim),
 ):
     """Mark a job as complete and submit the transcript.
 
@@ -479,7 +492,6 @@ def complete_job(
     """
     import logging
 
-    from cast2md.db.models import EpisodeStatus
     from cast2md.db.repository import FeedRepository
     from cast2md.search.repository import TranscriptSearchRepository
     from cast2md.storage.episode_files import store_transcript
@@ -508,7 +520,7 @@ def complete_job(
 
         feed = FeedRepository(conn).get_by_id(episode.feed_id)
         try:
-            job_repo.complete_with_result(job_id, node.id)
+            job_repo.complete_with_result(job_id, node.id, claimed_at)
         except JobLostError as e:
             raise HTTPException(status_code=409, detail=str(e))
         transcript_path = store_transcript(
@@ -535,6 +547,7 @@ def update_job_progress(
     job_id: int,
     request: JobProgressRequest,
     api_key: str = Depends(verify_node_api_key),
+    claimed_at: datetime | None = Depends(job_claim),
 ):
     """Update job progress.
 
@@ -555,7 +568,7 @@ def update_job_progress(
         if job.assigned_node_id != node.id:
             raise HTTPException(status_code=403, detail="Job not assigned to this node")
 
-        if not job_repo.update_progress(job_id, request.progress_percent, node.id):
+        if not job_repo.update_progress(job_id, request.progress_percent, node.id, claimed_at):
             raise HTTPException(status_code=409, detail="Job is not running")
 
     return MessageResponse(message="Progress updated")
@@ -566,6 +579,7 @@ def fail_job(
     job_id: int,
     request: JobFailRequest,
     api_key: str = Depends(verify_node_api_key),
+    claimed_at: datetime | None = Depends(job_claim),
 ):
     """Mark a job as failed.
 
@@ -593,7 +607,11 @@ def fail_job(
 
         # Mark job failed - this will handle retry logic
         if not job_repo.mark_failed(
-            job_id, request.error_message, retry=request.retry, node_id=node.id
+            job_id,
+            request.error_message,
+            retry=request.retry,
+            node_id=node.id,
+            claimed_at=claimed_at,
         ):
             raise HTTPException(status_code=409, detail="Job is not running")
 
@@ -606,14 +624,13 @@ def fail_job(
             f"retry={request.retry})"
         )
 
-        # Update episode status
-        from cast2md.db.models import EpisodeStatus
+        # An episode keeps its transcript, and so its status, without embeddings
+        if job.job_type != JobType.EMBED:
+            episode_repo.update_status(job.episode_id, EpisodeStatus.FAILED, request.error_message)
 
-        episode_repo.update_status(job.episode_id, EpisodeStatus.FAILED, request.error_message)
-
-        # Mark episode as permanently failed if retry=False (e.g., 404/410)
-        if not request.retry:
-            episode_repo.mark_permanent_failure(job.episode_id)
+            # Mark episode as permanently failed if retry=False (e.g., 404/410)
+            if not request.retry:
+                episode_repo.mark_permanent_failure(job.episode_id)
 
         # Update node status back to online
         node_repo.update_status(node.id, NodeStatus.ONLINE, current_job_id=None)
@@ -625,6 +642,7 @@ def fail_job(
 def release_job(
     job_id: int,
     api_key: str = Depends(verify_node_api_key),
+    claimed_at: datetime | None = Depends(job_claim),
 ):
     """Release a job back to queue.
 
@@ -647,7 +665,7 @@ def release_job(
             raise HTTPException(status_code=403, detail="Job not assigned to this node")
 
         # Reset job to queued
-        if not job_repo.release_job(job_id, node.id):
+        if not job_repo.release_job(job_id, node.id, claimed_at):
             raise HTTPException(status_code=409, detail="Job is not running")
 
         # Clear node's current job
@@ -704,6 +722,7 @@ def claim_embed_job(
             episode_title=episode.title if episode else None,
             transcript_url=f"/api/nodes/jobs/{job.id}/transcript",
             has_job=True,
+            claim=job.claimed_at,
         )
 
 
@@ -749,6 +768,7 @@ def complete_embed_job(
     job_id: int,
     request: EmbedCompleteRequest,
     api_key: str = Depends(verify_node_api_key),
+    claimed_at: datetime | None = Depends(job_claim),
 ):
     """Complete an embed job by uploading generated embeddings.
 
@@ -786,10 +806,12 @@ def complete_embed_job(
             count = search_repo.store_embeddings_from_node(
                 episode_id=job.episode_id,
                 embeddings=request.embeddings,
-                before_store=lambda conn: JobRepository(conn).complete_with_result(job_id, node.id),
+                before_store=lambda conn: JobRepository(conn).complete_with_result(
+                    job_id, node.id, claimed_at
+                ),
             )
             # Without segments there was nothing to store
-            job_repo.mark_completed(job_id, node.id)
+            job_repo.mark_completed(job_id, node.id, claimed_at)
             logger.info(
                 f"Stored {count} embeddings for episode {job.episode_id} from node {node.name}"
             )

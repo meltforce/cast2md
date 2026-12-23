@@ -3,6 +3,7 @@
 import logging
 import threading
 import time
+from datetime import datetime, timedelta
 from typing import Optional
 
 from cast2md.config.settings import get_settings
@@ -213,7 +214,7 @@ class WorkerManager:
                     self._stop_event.wait(timeout=5.0)
                     continue
 
-                self._process_download_job(job.id, job.episode_id)
+                self._process_download_job(job.id, job.episode_id, job.claimed_at)
 
             except Exception as e:
                 logger.error(f"Download worker error: {e}")
@@ -239,7 +240,9 @@ class WorkerManager:
                     embed_job = self._claim_next_job(JobType.EMBED)
                     if embed_job is not None:
                         logger.debug("Local transcription in standby, helping with embed job")
-                        self._process_embed_job(embed_job.id, embed_job.episode_id)
+                        self._process_embed_job(
+                            embed_job.id, embed_job.episode_id, embed_job.claimed_at
+                        )
                         continue
                     # Wait longer when deferring (external workers handle transcription)
                     self._stop_event.wait(timeout=15.0)
@@ -251,14 +254,16 @@ class WorkerManager:
                     embed_job = self._claim_next_job(JobType.EMBED)
                     if embed_job is not None:
                         logger.debug("Transcribe worker helping with embed job")
-                        self._process_embed_job(embed_job.id, embed_job.episode_id)
+                        self._process_embed_job(
+                            embed_job.id, embed_job.episode_id, embed_job.claimed_at
+                        )
                         continue
 
                     # No jobs at all, wait before checking again
                     self._stop_event.wait(timeout=5.0)
                     continue
 
-                self._process_transcribe_job(job.id, job.episode_id)
+                self._process_transcribe_job(job.id, job.episode_id, job.claimed_at)
 
             except Exception as e:
                 logger.error(f"Transcription worker error: {e}")
@@ -314,7 +319,7 @@ class WorkerManager:
                     self._stop_event.wait(timeout=5.0)
                     continue
 
-                self._process_transcript_download_job(job.id, job.episode_id)
+                self._process_transcript_download_job(job.id, job.episode_id, job.claimed_at)
 
             except Exception as e:
                 logger.error(f"Transcript download worker error: {e}")
@@ -330,7 +335,7 @@ class WorkerManager:
                     self._stop_event.wait(timeout=10.0)
                     continue
 
-                self._process_embed_job(job.id, job.episode_id)
+                self._process_embed_job(job.id, job.episode_id, job.claimed_at)
 
             except Exception as e:
                 logger.error(f"Embedding worker error: {e}")
@@ -351,7 +356,9 @@ class WorkerManager:
             local_only = job_type == JobType.TRANSCRIBE and _is_distributed_enabled()
             return repo.claim_next_job(job_type, node_id=LOCAL_NODE_ID, local_only=local_only)
 
-    def _process_download_job(self, job_id: int, episode_id: int):
+    def _process_download_job(
+        self, job_id: int, episode_id: int, claimed_at: datetime | None = None
+    ):
         """Process a download job."""
         logger.info(f"Processing download job {job_id} for episode {episode_id}")
 
@@ -377,7 +384,7 @@ class WorkerManager:
 
             with get_db_write() as conn:
                 job_repo = JobRepository(conn)
-                job_repo.mark_completed(job_id, LOCAL_NODE_ID)
+                job_repo.mark_completed(job_id, LOCAL_NODE_ID, claimed_at)
                 logger.info(f"Download job {job_id} completed")
 
                 # Auto-queue transcription job
@@ -390,14 +397,22 @@ class WorkerManager:
             with get_db_write() as conn:
                 job_repo = JobRepository(conn)
                 episode_repo = EpisodeRepository(conn)
-                job_repo.mark_failed(job_id, error_str, retry=not permanent, node_id=LOCAL_NODE_ID)
+                job_repo.mark_failed(
+                    job_id,
+                    error_str,
+                    retry=not permanent,
+                    node_id=LOCAL_NODE_ID,
+                    claimed_at=claimed_at,
+                )
                 if permanent:
                     episode_repo.mark_permanent_failure(episode_id)
 
             # Send failure notification
             notify_download_failed(episode.title, feed.title, error_str)
 
-    def _process_transcribe_job(self, job_id: int, episode_id: int):
+    def _process_transcribe_job(
+        self, job_id: int, episode_id: int, claimed_at: datetime | None = None
+    ):
         """Process a transcription job."""
         logger.info(f"Processing transcription job {job_id} for episode {episode_id}")
 
@@ -438,7 +453,7 @@ class WorkerManager:
                 try:
                     with get_db_write() as conn:
                         job_repo = JobRepository(conn)
-                        job_repo.update_progress(job_id, progress, LOCAL_NODE_ID)
+                        job_repo.update_progress(job_id, progress, LOCAL_NODE_ID, claimed_at)
                 except Exception as e:
                     logger.debug(f"Failed to update progress for job {job_id}: {e}")
 
@@ -449,7 +464,7 @@ class WorkerManager:
                 feed,
                 progress_callback=progress_callback,
                 before_store=lambda conn: JobRepository(conn).complete_with_result(
-                    job_id, LOCAL_NODE_ID
+                    job_id, LOCAL_NODE_ID, claimed_at
                 ),
             )
             logger.info(f"Transcription job {job_id} completed")
@@ -468,12 +483,16 @@ class WorkerManager:
             logger.debug(f"Traceback:\n{traceback.format_exc()}")
             with get_db_write() as conn:
                 job_repo = JobRepository(conn)
-                job_repo.mark_failed(job_id, error_detail, node_id=LOCAL_NODE_ID)
+                job_repo.mark_failed(
+                    job_id, error_detail, node_id=LOCAL_NODE_ID, claimed_at=claimed_at
+                )
 
             # Send failure notification
             notify_transcription_failed(episode.title, feed.title, error_detail)
 
-    def _process_transcript_download_job(self, job_id: int, episode_id: int):
+    def _process_transcript_download_job(
+        self, job_id: int, episode_id: int, claimed_at: datetime | None = None
+    ):
         """Process a transcript download job.
 
         Tries to download transcript from external providers (Podcast 2.0, Pocket Casts).
@@ -481,8 +500,6 @@ class WorkerManager:
         If 403 error, marks episode with retry info based on age.
         If no transcript is available, episode stays NEW for manual audio download.
         """
-        from datetime import datetime, timedelta
-
         logger.info(f"Processing transcript download job {job_id} for episode {episode_id}")
 
         # Job is already marked as running by _claim_next_job
@@ -512,7 +529,7 @@ class WorkerManager:
                     episode_repo = EpisodeRepository(conn)
                     job_repo = JobRepository(conn)
 
-                    job_repo.complete_with_result(job_id, LOCAL_NODE_ID)
+                    job_repo.complete_with_result(job_id, LOCAL_NODE_ID, claimed_at)
                     transcript_path = store_transcript(
                         conn, feed, episode, result.content, source=result.source
                     )
@@ -571,7 +588,7 @@ class WorkerManager:
                         next_retry_at=next_retry,
                         failure_reason=result.error_type,
                     )
-                    job_repo.mark_completed(job_id, LOCAL_NODE_ID)
+                    job_repo.mark_completed(job_id, LOCAL_NODE_ID, claimed_at)
 
             else:
                 # No transcript available from any provider (result is None)
@@ -614,7 +631,7 @@ class WorkerManager:
                         next_retry_at=next_retry,
                         failure_reason=failure_reason,
                     )
-                    job_repo.mark_completed(job_id, LOCAL_NODE_ID)
+                    job_repo.mark_completed(job_id, LOCAL_NODE_ID, claimed_at)
 
         except JobLostError as e:
             logger.warning(f"Discarded the transcript of '{episode.title}': {e}")
@@ -625,11 +642,13 @@ class WorkerManager:
             try:
                 with get_db_write() as conn:
                     job_repo = JobRepository(conn)
-                    job_repo.mark_failed(job_id, str(e), node_id=LOCAL_NODE_ID)
+                    job_repo.mark_failed(
+                        job_id, str(e), node_id=LOCAL_NODE_ID, claimed_at=claimed_at
+                    )
             except Exception as mark_error:
                 logger.error(f"Failed to mark job {job_id} as failed: {mark_error}")
 
-    def _process_embed_job(self, job_id: int, episode_id: int):
+    def _process_embed_job(self, job_id: int, episode_id: int, claimed_at: datetime | None = None):
         """Process an embedding job for semantic search.
 
         Generates embeddings for an episode's transcript segments.
@@ -670,11 +689,11 @@ class WorkerManager:
                     episode_id=episode_id,
                     transcript_path=episode.transcript_path,
                     before_store=lambda conn: JobRepository(conn).complete_with_result(
-                        job_id, LOCAL_NODE_ID
+                        job_id, LOCAL_NODE_ID, claimed_at
                     ),
                 )
                 # Without segments there was nothing to store
-                JobRepository(conn).mark_completed(job_id, LOCAL_NODE_ID)
+                JobRepository(conn).mark_completed(job_id, LOCAL_NODE_ID, claimed_at)
 
             logger.info(
                 f"Embedding job {job_id} completed: {count} segments embedded for episode {episode_id}"
@@ -687,7 +706,7 @@ class WorkerManager:
             logger.error(f"Embedding job {job_id} failed: {e}")
             with get_db_write() as conn:
                 job_repo = JobRepository(conn)
-                job_repo.mark_failed(job_id, str(e), node_id=LOCAL_NODE_ID)
+                job_repo.mark_failed(job_id, str(e), node_id=LOCAL_NODE_ID, claimed_at=claimed_at)
 
     def _queue_transcription(self, conn, episode_id: int):
         """Queue a transcription job for an episode.

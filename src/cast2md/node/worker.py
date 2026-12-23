@@ -35,6 +35,14 @@ def _is_permanent_download_error(error: str) -> bool:
     return "HTTP 404" in error or "HTTP 410" in error
 
 
+def _claim_header(job: dict) -> dict[str, str]:
+    """Name the claim that a request belongs to: the server may hand out a job twice.
+
+    A server from before 2026-12 sends no claim.
+    """
+    return {"X-Job-Claim": job["claim"]} if job.get("claim") else {}
+
+
 def is_embeddings_available() -> bool:
     """Check if sentence-transformers is available for embedding generation."""
     try:
@@ -83,6 +91,7 @@ class TranscriberNodeWorker:
 
         # Current job tracking
         self._current_job_id: int | None = None
+        self._current_job: dict = {}
         self._current_episode_title: str | None = None
         self._job_start_time: float | None = None
 
@@ -233,6 +242,7 @@ class TranscriberNodeWorker:
         try:
             response = self._client.post(
                 f"/api/nodes/jobs/{self._current_job_id}/release",
+                headers=_claim_header(self._current_job),
                 timeout=5.0,
             )
             if response.status_code == 200:
@@ -256,7 +266,11 @@ class TranscriberNodeWorker:
             if job_id:
                 logger.info(f"Releasing prefetched job {job_id}")
                 try:
-                    self._client.post(f"/api/nodes/jobs/{job_id}/release", timeout=5.0)
+                    self._client.post(
+                        f"/api/nodes/jobs/{job_id}/release",
+                        headers=_claim_header(prefetched.job),
+                        timeout=5.0,
+                    )
                 except Exception as e:
                     logger.warning(f"Failed to release prefetch job {job_id}: {e}")
             try:
@@ -518,7 +532,7 @@ class TranscriberNodeWorker:
                     # Fail the job (not release) - permanent for 404/410, retryable otherwise
                     permanent = _is_permanent_download_error(error or "")
                     self._fail_job(
-                        job_id,
+                        job,
                         f"Failed to download audio: {error}",
                         permanent=permanent,
                     )
@@ -576,6 +590,7 @@ class TranscriberNodeWorker:
         audio_url = job["audio_url"]
 
         self._current_job_id = job_id
+        self._current_job = job
         self._current_episode_title = episode_title
         self._job_start_time = time.time()
 
@@ -591,31 +606,31 @@ class TranscriberNodeWorker:
                 if download_error:
                     permanent = _is_permanent_download_error(download_error)
                     self._fail_job(
-                        job_id,
+                        job,
                         f"Failed to download audio: {download_error}",
                         permanent=permanent,
                     )
                     return
                 if not audio_path:
-                    self._fail_job(job_id, "Download returned no path")
+                    self._fail_job(job, "Download returned no path")
                     return
 
                 # Transcribe
-                transcript, error = self._transcribe(audio_path, job_id)
+                transcript, error = self._transcribe(audio_path, job)
 
                 if error:
-                    self._fail_job(job_id, f"Transcription failed: {error}")
+                    self._fail_job(job, f"Transcription failed: {error}")
                     return
                 if not transcript:
-                    self._fail_job(job_id, "Transcription returned empty result")
+                    self._fail_job(job, "Transcription returned empty result")
                     return
 
                 # Upload result
-                self._complete_job(job_id, transcript)
+                self._complete_job(job, transcript)
 
         except Exception as e:
             logger.error(f"Job {job_id} failed with exception: {e}")
-            self._fail_job(job_id, str(e))
+            self._fail_job(job, str(e))
         finally:
             self._current_job_id = None
             self._current_episode_title = None
@@ -635,26 +650,27 @@ class TranscriberNodeWorker:
         episode_title = job.get("episode_title", "Unknown")
 
         self._current_job_id = job_id
+        self._current_job = job
         self._current_episode_title = episode_title
         self._job_start_time = time.time()
 
         try:
             logger.info(f"Processing prefetched job {job_id}: {episode_title}")
 
-            transcript, error = self._transcribe(audio_path, job_id)
+            transcript, error = self._transcribe(audio_path, job)
 
             if error:
-                self._fail_job(job_id, f"Transcription failed: {error}")
+                self._fail_job(job, f"Transcription failed: {error}")
                 return
             if not transcript:
-                self._fail_job(job_id, "Transcription returned empty result")
+                self._fail_job(job, "Transcription returned empty result")
                 return
 
-            self._complete_job(job_id, transcript)
+            self._complete_job(job, transcript)
 
         except Exception as e:
             logger.error(f"Job {job_id} failed: {e}")
-            self._fail_job(job_id, str(e))
+            self._fail_job(job, str(e))
         finally:
             self._current_job_id = None
             self._current_episode_title = None
@@ -702,12 +718,12 @@ class TranscriberNodeWorker:
             logger.error(f"Download error: {error}")
             return None, error
 
-    def _transcribe(self, audio_path: Path, job_id: int) -> tuple[str | None, str | None]:
+    def _transcribe(self, audio_path: Path, job: dict) -> tuple[str | None, str | None]:
         """Transcribe audio file.
 
         Args:
             audio_path: Path to audio file.
-            job_id: Job ID for progress reporting.
+            job: Job info from claim response, for progress reporting.
 
         Returns:
             Tuple of (transcript text, error message). One will be None.
@@ -724,7 +740,7 @@ class TranscriberNodeWorker:
             if progress > last_progress[0] + 5 or (now - last_report_time[0]) >= 5:
                 last_progress[0] = progress
                 last_report_time[0] = now
-                self._report_progress(job_id, progress)
+                self._report_progress(job, progress)
 
         try:
             # Use the same transcription service as the main server
@@ -744,16 +760,17 @@ class TranscriberNodeWorker:
             logger.debug(f"Traceback:\n{traceback.format_exc()}")
             return None, error_detail
 
-    def _report_progress(self, job_id: int, progress: int):
+    def _report_progress(self, job: dict, progress: int):
         """Report progress to server.
 
         Args:
-            job_id: Job ID.
+            job: Job info from claim response.
             progress: Progress percentage (0-100).
         """
         try:
             response = self._client.post(
-                f"/api/nodes/jobs/{job_id}/progress",
+                f"/api/nodes/jobs/{job['job_id']}/progress",
+                headers=_claim_header(job),
                 json={"progress_percent": progress},
                 timeout=10.0,
             )
@@ -764,19 +781,21 @@ class TranscriberNodeWorker:
         except httpx.RequestError as e:
             logger.debug(f"Progress report error: {e}")
 
-    def _complete_job(self, job_id: int, transcript: str):
+    def _complete_job(self, job: dict, transcript: str):
         """Submit completed job to server.
 
         Args:
-            job_id: Job ID to complete.
+            job: Job info from claim response.
             transcript: Transcript text.
         """
+        job_id = job["job_id"]
         logger.info(f"Completing job {job_id}")
         model_name = get_current_model_name()
 
         try:
             response = self._client.post(
                 f"/api/nodes/jobs/{job_id}/complete",
+                headers=_claim_header(job),
                 json={
                     "transcript_text": transcript,
                     "whisper_model": model_name,
@@ -797,14 +816,15 @@ class TranscriberNodeWorker:
             logger.error(f"Complete error: {e}")
             # TODO: Store locally and retry on restart
 
-    def _fail_job(self, job_id: int, error_message: str, permanent: bool = False):
+    def _fail_job(self, job: dict, error_message: str, permanent: bool = False):
         """Report job failure to server.
 
         Args:
-            job_id: Job ID that failed.
+            job: Job info from claim response.
             error_message: Error description.
             permanent: If True, marks as permanent failure (no retry, e.g., 404/410).
         """
+        job_id = job["job_id"]
         if permanent:
             logger.warning(f"Permanently failing job {job_id}: {error_message}")
         else:
@@ -821,6 +841,7 @@ class TranscriberNodeWorker:
         try:
             response = self._client.post(
                 f"/api/nodes/jobs/{job_id}/fail",
+                headers=_claim_header(job),
                 json={
                     "error_message": error_message,
                     "retry": not permanent,
@@ -884,21 +905,21 @@ class TranscriberNodeWorker:
             # Download transcript content
             transcript_content = self._download_transcript(transcript_url)
             if not transcript_content:
-                self._fail_job(job_id, "Failed to download transcript")
+                self._fail_job(job, "Failed to download transcript")
                 return
 
             # Generate embeddings
             embeddings = self._generate_embeddings(transcript_content)
             if not embeddings:
-                self._fail_job(job_id, "Failed to generate embeddings")
+                self._fail_job(job, "Failed to generate embeddings")
                 return
 
             # Upload embeddings to server
-            self._complete_embed_job(job_id, embeddings)
+            self._complete_embed_job(job, embeddings)
 
         except Exception as e:
             logger.error(f"Embed job {job_id} failed with exception: {e}")
-            self._fail_job(job_id, str(e))
+            self._fail_job(job, str(e))
 
     def _download_transcript(self, transcript_url: str) -> str | None:
         """Download transcript content from server.
@@ -980,18 +1001,20 @@ class TranscriberNodeWorker:
             logger.debug(f"Traceback:\n{traceback.format_exc()}")
             return None
 
-    def _complete_embed_job(self, job_id: int, embeddings: list[dict]):
+    def _complete_embed_job(self, job: dict, embeddings: list[dict]):
         """Submit completed embed job to server.
 
         Args:
-            job_id: Job ID to complete.
+            job: Job info from claim response.
             embeddings: List of embedding dicts.
         """
+        job_id = job["job_id"]
         logger.info(f"Completing embed job {job_id} ({len(embeddings)} embeddings)")
 
         try:
             response = self._client.post(
                 f"/api/nodes/jobs/{job_id}/complete-embed",
+                headers=_claim_header(job),
                 json={"embeddings": embeddings},
                 timeout=120.0,  # Longer timeout for large uploads
             )
