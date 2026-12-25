@@ -26,6 +26,7 @@ from cast2md.api.system import router as system_router
 from cast2md.config.settings import get_settings
 from cast2md.db.connection import close_pool, init_db
 from cast2md.mcp.server import create_server as create_mcp_server
+from cast2md.mcp.server import http_app as mcp_http_app
 from cast2md.scheduler import start_scheduler, stop_scheduler
 from cast2md.web.views import configure_templates
 from cast2md.web.views import router as web_router
@@ -218,8 +219,8 @@ app.include_router(web_router)
 # Mount MCP server (Streamable HTTP) at /mcp. The call stays here rather than
 # moving up with its import: it mounts onto `app`, so every include_router
 # above has to have run first.
-_mcp_server = create_mcp_server(skip_db_init=True, stateless=True)
-_mcp_http_app = _mcp_server.streamable_http_app()
+_mcp_server = create_mcp_server(skip_db_init=True)
+_mcp_http_app = mcp_http_app(_mcp_server)
 app.mount("", _mcp_http_app)
 
 

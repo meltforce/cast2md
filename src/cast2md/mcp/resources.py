@@ -301,20 +301,6 @@ def get_status() -> str:
 
     lines = ["# cast2md Status\n"]
 
-    # Database status
-    db_path = settings.database_path
-    if db_path.exists():
-        size_mb = db_path.stat().st_size / (1024 * 1024)
-        lines.append("## Database")
-        lines.append(f"- **Path:** {db_path}")
-        lines.append(f"- **Size:** {size_mb:.2f} MB")
-        lines.append("")
-    else:
-        lines.append("## Database")
-        lines.append("- **Status:** Not initialized")
-        lines.append("")
-        return "\n".join(lines)
-
     with get_db() as conn:
         feed_repo = FeedRepository(conn)
         episode_repo = EpisodeRepository(conn)
@@ -325,6 +311,14 @@ def get_status() -> str:
         episode_counts = episode_repo.count_by_status()
         job_counts = job_repo.count_by_status()
         indexed_segments = search_repo.get_indexed_count()
+
+        # Database size
+        with conn.cursor() as cursor:
+            cursor.execute("SELECT pg_database_size(current_database())")
+            size_mb = cursor.fetchone()[0] / (1024 * 1024)
+        lines.append("## Database")
+        lines.append(f"- **Size:** {size_mb:.2f} MB")
+        lines.append("")
 
         # Feeds summary
         lines.append("## Feeds")
