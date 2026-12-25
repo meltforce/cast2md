@@ -61,7 +61,7 @@ The `compose.example.yml` provides a reference configuration. Key settings:
 ```yaml
 services:
   cast2md:
-    image: meltforce/cast2md:latest
+    image: ghcr.io/meltforce/cast2md:latest
     ports:
       - "${PORT:-8000}:8000"
     volumes:
@@ -72,7 +72,7 @@ services:
       - postgres
 
   postgres:
-    image: pgvector/pgvector:pg16
+    image: pgvector/pgvector:1.0.0-pg16-bookworm
     volumes:
       - pgdata:/var/lib/postgresql/data
     environment:

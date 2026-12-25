@@ -2,7 +2,9 @@ name: cast2md
 
 services:
   postgres:
-    image: pgvector/pgvector:pg16
+    # -bookworm: the unsuffixed tags moved to Debian 13, whose glibc sorts text
+    # differently from the one existing text indexes were built under.
+    image: pgvector/pgvector:1.0.0-pg16-bookworm
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-cast2md}
