@@ -3,7 +3,7 @@
 # homelab repo.
 services:
   db:
-    image: pgvector/pgvector:0.8.7-pg16
+    image: pgvector/pgvector:1.0.0-pg16-bookworm
     environment:
       POSTGRES_USER: cast2md
       POSTGRES_PASSWORD: cast2md

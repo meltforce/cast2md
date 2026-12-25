@@ -19,7 +19,7 @@ jobs:
     timeout-minutes: 20
     services:
       postgres:
-        image: pgvector/pgvector:0.8.7-pg16
+        image: pgvector/pgvector:1.0.0-pg16-bookworm
         env:
           POSTGRES_USER: cast2md
           POSTGRES_PASSWORD: cast2md
