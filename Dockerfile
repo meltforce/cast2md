@@ -63,8 +63,8 @@ FROM python:3.11-slim
 WORKDIR /app
 
 # Static ffmpeg binary (~80MB vs ~460MB from apt)
-COPY --from=mwader/static-ffmpeg:7.1 /ffmpeg /usr/local/bin/
-COPY --from=mwader/static-ffmpeg:7.1 /ffprobe /usr/local/bin/
+COPY --from=mwader/static-ffmpeg:9.1 /ffmpeg /usr/local/bin/
+COPY --from=mwader/static-ffmpeg:9.1 /ffprobe /usr/local/bin/
 
 # curl is used by the compose healthchecks, wget by pipeline-deploy (homelab
 # repo), which reads /api/health inside the container after a deploy.
