@@ -49,7 +49,7 @@
       "enabled": false
     },
     {
-      "description": "pgvector is pinned in compose.test.yaml, compose.e2e.yaml and the test services of ci.yml and deploy.yml; production pins it in the homelab repo.",
+      "description": "pgvector is pinned in compose.test.yaml, compose.e2e.yaml, docker-compose.yml and the test services of ci.yml and deploy.yml; production pins it in the homelab repo.",
       "matchDepNames": [
         "pgvector/pgvector"
       ],
