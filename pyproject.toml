@@ -33,7 +33,7 @@ dependencies = [
     "langdetect>=1.0.9",
     "apscheduler>=3.10.0",
     "bleach>=6.0",
-    "mcp[cli]>=1.2.0,<2",  # mcp 2 renamed FastMCP, which src/cast2md/mcp/server.py imports
+    "mcp[cli]>=2.4,<3",
     "sentence-transformers>=2.2.0",
     # Listed although sentence-transformers already pulls it in: uv applies
     # [tool.uv.sources] to direct dependencies only, so without this line the
